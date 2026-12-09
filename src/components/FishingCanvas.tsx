@@ -17,6 +17,13 @@ const SHORE_RATIO = 0.88;
 const CAST_DURATION = 0.55;
 const CAUGHT_DURATION = 1.7;
 
+/** Рукоять удочки за правым нижним краем экрана. */
+const ROD_BASE_X = 1.06;
+const ROD_BASE_Y = 1.04;
+/** Кончик удочки в спокойном состоянии. */
+const ROD_TIP_X = 0.82;
+const ROD_TIP_Y = 0.52;
+
 interface Vec {
   x: number;
   y: number;
@@ -66,6 +73,8 @@ interface Scene {
   horizon: number;
   shoreTop: number;
   rodTip: Vec;
+  rodCtrl: Vec;
+  rodBend: number;
   float: Vec;
   castFrom: Vec;
   castTarget: Vec;
@@ -102,6 +111,34 @@ const lerpVec = (a: Vec, b: Vec, t: number): Vec => ({ x: lerp(a.x, b.x, t), y: 
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
+const normalizeVec = (vec: Vec): Vec => {
+  const length = Math.hypot(vec.x, vec.y) || 1;
+  return { x: vec.x / length, y: vec.y / length };
+};
+
+/** Точка на квадратичной кривой Безье — по ней рисуется изогнутое удилище. */
+function quadraticPoint(base: Vec, ctrl: Vec, tip: Vec, t: number): Vec {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * base.x + 2 * mt * t * ctrl.x + t * t * tip.x,
+    y: mt * mt * base.y + 2 * mt * t * ctrl.y + t * t * tip.y,
+  };
+}
+
+function rodBase(scene: Scene): Vec {
+  return { x: scene.dims.w * ROD_BASE_X, y: scene.dims.h * ROD_BASE_Y };
+}
+
+function rodRestTip(scene: Scene, flex: number): Vec {
+  return { x: scene.dims.w * ROD_TIP_X, y: scene.dims.h * ROD_TIP_Y + 8 * flex };
+}
+
+/** Гибкость текущего удилища: 0 — «кол», 1 — ивовый прут. */
+function rodFlex(): number {
+  const { equipment } = useGameStore.getState();
+  return clamp(1 - RODS_BY_ID[equipment.rodId].stiffness, 0.05, 0.95);
+}
+
 const randomBetween = (min: number, max: number) => min + Math.random() * (max - min);
 
 function createClouds(): Cloud[] {
@@ -123,6 +160,8 @@ function createScene(): Scene {
     horizon: 0,
     shoreTop: 0,
     rodTip: { x: 0, y: 0 },
+    rodCtrl: { x: 0, y: 0 },
+    rodBend: 0,
     float: { x: 0, y: 0 },
     castFrom: { x: 0, y: 0 },
     castTarget: { x: 0, y: 0 },
@@ -198,6 +237,72 @@ function gearPower(): number {
   const rod = RODS_BY_ID[equipment.rodId];
   const line = LINES_BY_ID[equipment.lineId];
   return Math.max(0.85, (rod.maxLoad + line.strength) / 80);
+}
+
+/**
+ * Гнёт удилище под нагрузкой. Прогиб зависит от натяжения лески, веса и силы
+ * сопротивления рыбы, а гибкость берётся из снасти (`rod.stiffness`).
+ * Кончик тянется к поплавку, а контрольная точка Безье выбирается на пересечении
+ * касательных (в рукояти — естественное направление удилища, у кончика — леска),
+ * поэтому дуга выглядит как у настоящей удочки, без излома посередине.
+ */
+function updateRod(scene: Scene, dt: number) {
+  const { w, h } = scene.dims;
+  if (w === 0 || h === 0) {
+    return;
+  }
+  const flex = rodFlex();
+  const base = rodBase(scene);
+  const restTip = rodRestTip(scene, flex);
+
+  let targetBend = 0;
+  let pullTarget: Vec = { x: w * 0.4, y: h * 0.72 };
+
+  if (scene.phase === 'reeling' && scene.hook) {
+    const load = clamp((scene.hook.weight * scene.hook.resistance) / 5, 0.08, 1.5);
+    targetBend = clamp((scene.hook.tension / 100) * load, 0, 1);
+    pullTarget = bobberPosition(scene);
+  } else if (scene.phase === 'biting') {
+    targetBend = 0.14;
+    pullTarget = scene.float;
+  } else if (scene.phase === 'waiting' || scene.phase === 'casting') {
+    targetBend = 0.03;
+    pullTarget = scene.float;
+  } else if (scene.phase === 'caught') {
+    targetBend = 0.06;
+  }
+
+  // Плавно: после поимки или обрыва удилище упруго выпрямляется.
+  scene.rodBend = lerp(scene.rodBend, targetBend, clamp(dt * 9, 0, 1));
+
+  const rodLength = Math.hypot(restTip.x - base.x, restTip.y - base.y) || 1;
+  const shift = scene.rodBend * (26 + 96 * flex);
+  // Мелкая дрожь кончика, пока рыба дёргается на крючке.
+  const jitter =
+    scene.phase === 'reeling' && scene.holding && scene.hook
+      ? Math.sin(scene.time * 13 + scene.hook.seed) * shift * 0.06
+      : 0;
+  const pull = normalizeVec({ x: pullTarget.x - restTip.x, y: pullTarget.y - restTip.y });
+  const tip = {
+    x: restTip.x + pull.x * (shift + jitter),
+    y: restTip.y + pull.y * (shift + jitter) + shift * 0.18,
+  };
+
+  const handleDir = normalizeVec({ x: restTip.x - base.x, y: restTip.y - base.y });
+  const tipDir = normalizeVec({ x: tip.x - restTip.x, y: tip.y - restTip.y });
+  const denominator = handleDir.x * tipDir.y - handleDir.y * tipDir.x;
+
+  let ctrl: Vec;
+  if (Math.abs(denominator) < 1e-4) {
+    ctrl = { x: (base.x + tip.x) / 2, y: (base.y + tip.y) / 2 };
+  } else {
+    const numerator = (tip.x - base.x) * tipDir.y - (tip.y - base.y) * tipDir.x;
+    const along = clamp(numerator / denominator, rodLength * 0.15, rodLength * 1.35);
+    ctrl = { x: base.x + handleDir.x * along, y: base.y + handleDir.y * along };
+  }
+
+  scene.rodTip = tip;
+  scene.rodCtrl = ctrl;
 }
 
 function hookFish(scene: Scene) {
@@ -277,16 +382,11 @@ function update(scene: Scene, dt: number) {
     scene.ripples = scene.ripples.filter((ripple) => ripple.age < ripple.life);
   }
 
-  const { w, h } = scene.dims;
+  const { h } = scene.dims;
   const location = LOCATIONS_BY_ID[scene.locationId];
   scene.horizon = h * (location.visual.horizonRatio ?? HORIZON_RATIO);
   scene.shoreTop = h * (location.visual.shoreRatio ?? SHORE_RATIO);
-  scene.rodTip = { x: w * 0.82, y: h * 0.52 };
-
-  if (scene.phase === 'reeling' && scene.hook) {
-    const bend = Math.min(scene.hook.tension / 100, 1);
-    scene.rodTip = { x: w * 0.82 - 30 * bend, y: h * 0.52 + 40 * bend };
-  }
+  updateRod(scene, dt);
 
   if (scene.toast && scene.time >= scene.toast.until) {
     scene.toast = null;
@@ -712,40 +812,80 @@ function drawReeds(
   }
 }
 
+/**
+ * Рисует PNG удочки по изогнутой кривой: картинка режется на короткие сегменты,
+ * каждый поворачивается по касательной. Так полотно гнётся вместе с удилищем.
+ */
+function drawRodImage(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  base: Vec,
+  ctrl: Vec,
+  tip: Vec,
+) {
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  if (!imageWidth || !imageHeight) {
+    return;
+  }
+  const segments = 20;
+  let curveLength = 0;
+  let previous = quadraticPoint(base, ctrl, tip, 0);
+  for (let index = 1; index <= segments; index += 1) {
+    const point = quadraticPoint(base, ctrl, tip, index / segments);
+    curveLength += Math.hypot(point.x - previous.x, point.y - previous.y);
+    previous = point;
+  }
+  const thickness = (imageHeight / imageWidth) * curveLength;
+  const sourceWidth = imageWidth / segments;
+
+  ctx.save();
+  for (let index = 0; index < segments; index += 1) {
+    const t0 = index / segments;
+    const t1 = (index + 1) / segments;
+    // Идём от рукояти к кончику, чтобы левый край картинки (кончик) оставался у tip.
+    const from = quadraticPoint(base, ctrl, tip, t1);
+    const to = quadraticPoint(base, ctrl, tip, t0);
+    const length = Math.hypot(to.x - from.x, to.y - from.y);
+    if (length < 0.01) {
+      continue;
+    }
+    ctx.save();
+    ctx.translate(from.x, from.y);
+    ctx.rotate(Math.atan2(to.y - from.y, to.x - from.x));
+    ctx.drawImage(
+      image,
+      (1 - t1) * imageWidth,
+      0,
+      sourceWidth,
+      imageHeight,
+      -0.5,
+      -thickness / 2,
+      length + 1.2,
+      thickness,
+    );
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 function drawRod(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const { w, h } = scene.dims;
-  const base = { x: w * 1.06, y: h * 1.04 };
+  const base = rodBase(scene);
   const tip = scene.rodTip;
+  const ctrl = scene.rodCtrl;
 
   const rodId = useGameStore.getState().equipment.rodId;
   const rodImage = getImage(ROD_IMAGES[rodId]);
   if (rodImage) {
-    const deltaX = base.x - tip.x;
-    const deltaY = base.y - tip.y;
-    const length = Math.hypot(deltaX, deltaY);
-    const angle = Math.atan2(deltaY, deltaX);
-    const imageWidth = rodImage.naturalWidth || rodImage.width;
-    const imageHeight = rodImage.naturalHeight || rodImage.height;
-    const thickness = (imageHeight / imageWidth) * length;
-    ctx.save();
-    ctx.translate(tip.x, tip.y);
-    ctx.rotate(angle);
-    ctx.drawImage(rodImage, 0, -thickness / 2, length, thickness);
-    ctx.restore();
+    drawRodImage(ctx, rodImage, base, ctrl, tip);
     return;
   }
 
   ctx.save();
   ctx.lineCap = 'round';
 
-  const ctrl = { x: (base.x + tip.x) / 2 + 14, y: (base.y + tip.y) / 2 + 6 };
-  const along = (t: number): Vec => {
-    const mt = 1 - t;
-    return {
-      x: mt * mt * base.x + 2 * mt * t * ctrl.x + t * t * tip.x,
-      y: mt * mt * base.y + 2 * mt * t * ctrl.y + t * t * tip.y,
-    };
-  };
+  // Вся фурнитура (узлы, кольца, катушка, блики) едет по изогнутой кривой.
+  const along = (t: number): Vec => quadraticPoint(base, ctrl, tip, t);
   const drawShaft = (stops: Array<[number, string]>, width: number) => {
     const gradient = ctx.createLinearGradient(base.x, base.y, tip.x, tip.y);
     for (const [offset, color] of stops) {
@@ -918,11 +1058,12 @@ function drawFishShape(
   rotation: number,
   scale: number,
   wiggle: number,
+  flip = false,
 ) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rotation + Math.sin(wiggle) * 0.14);
-  ctx.scale(scale, scale);
+  ctx.scale(flip ? -scale : scale, scale);
   ctx.fillStyle = color;
 
   ctx.beginPath();
@@ -958,17 +1099,23 @@ function drawFishSprite(
   rotation: number,
   scale: number,
   wiggle: number,
+  flip = false,
 ) {
   const image = getImage(FISH_IMAGES[fish.id]);
   if (!image) {
-    drawFishShape(ctx, x, y, fish.color, rotation, scale, wiggle);
+    drawFishShape(ctx, x, y, fish.color, rotation, scale, wiggle, flip);
     return;
   }
-  const height = 22 * scale;
+  // Иконки рыб идут с прозрачными полями вокруг, поэтому рисуем их крупнее,
+  // чтобы сама рыба получалась того же размера, что и процедурная.
+  const height = 32 * scale;
   const width = ((image.naturalWidth || image.width) / (image.naturalHeight || image.height)) * height;
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(rotation + Math.sin(wiggle) * 0.12);
+  if (flip) {
+    ctx.scale(-1, 1);
+  }
   ctx.drawImage(image, -width / 2, -height / 2, width, height);
   ctx.restore();
 }
@@ -1084,7 +1231,8 @@ function drawCaughtFish(ctx: CanvasRenderingContext2D, scene: Scene) {
 
   ctx.save();
   ctx.globalAlpha = progress > 0.85 ? Math.max(0, (1 - progress) / 0.15) : 1;
-  drawFishSprite(ctx, scene.caught.fish, x, y, -0.55 + progress * 0.3, 1.7, scene.time * 12);
+  // Иконка нарисована головой влево — отражаем, чтобы рыба летела головой вперёд.
+  drawFishSprite(ctx, scene.caught.fish, x, y, -0.55 + progress * 0.3, 1.7, scene.time * 12, true);
   ctx.restore();
 }
 
@@ -1128,7 +1276,8 @@ export default function FishingCanvas() {
       const location = LOCATIONS_BY_ID[useGameStore.getState().currentLocation];
       scene.horizon = height * (location.visual.horizonRatio ?? HORIZON_RATIO);
       scene.shoreTop = height * (location.visual.shoreRatio ?? SHORE_RATIO);
-      scene.rodTip = { x: width * 0.82, y: height * 0.52 };
+      // Геометрию удилища пересчитает updateRod на ближайшем кадре.
+      scene.rodBend = 0;
       resetFloat(scene);
     };
 
@@ -1262,6 +1411,7 @@ export default function FishingCanvas() {
 
     preloadImages([
       BOBBER_IMAGE,
+      ...Object.values(FISH_IMAGES),
       ...Object.values(ROD_IMAGES),
       ...Object.values(LOCATIONS_BY_ID).flatMap((location) => [
         location.visual.background,

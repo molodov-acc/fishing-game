@@ -1,3 +1,8 @@
+import karasIcon from '../assets/karas.webp';
+import karpIcon from '../assets/karp.webp';
+import okunIcon from '../assets/okun.png';
+import plotvaIcon from '../assets/plotva.webp';
+import zhukaIcon from '../assets/zhuka.webp';
 import type { BaitId, FishId, RodId } from '../types/game';
 
 /** Картинки удочек: прозрачный PNG, кончик слева по центру, рукоять справа. */
@@ -7,14 +12,18 @@ export const ROD_IMAGES: Record<RodId, string> = {
   pro: '/assets/rods/pro.png',
 };
 
-/** Картинки рыб: прозрачный PNG, рыба смотрит вправо. */
-export const FISH_IMAGES: Record<FishId, string> = {
-  karas: '/assets/fish/karas.png',
-  plotva: '/assets/fish/plotva.png',
-  okun: '/assets/fish/okun.png',
-  shchuka: '/assets/fish/shchuka.png',
-  karp: '/assets/fish/karp.png',
-  lesh: '/assets/fish/lesh.png',
+/**
+ * Иконки рыб лежат в `src/assets` и импортируются через Vite: при сборке он сам
+ * скопирует и захэширует файлы, поэтому путь всегда актуальный.
+ * Фон прозрачный, рыба нарисована головой влево.
+ * Для рыбы без иконки здесь `undefined`: UI откатится на emoji, канвас — на процедурную рыбу.
+ */
+export const FISH_IMAGES: Partial<Record<FishId, string>> = {
+  karas: karasIcon,
+  plotva: plotvaIcon,
+  okun: okunIcon,
+  shchuka: zhukaIcon,
+  karp: karpIcon,
 };
 
 /** Иконки наживок 64×64. */

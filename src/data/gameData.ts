@@ -98,21 +98,24 @@ export const RODS_BY_ID: Record<RodId, Rod> = {
     name: 'Бамбуковая удочка',
     price: 0,
     maxLoad: 45,
-    description: 'Классика для спокойной рыбалки у пруда.',
+    stiffness: 0.25,
+    description: 'Гибкая классика: красиво гнётся под крупной рыбой.',
   },
   carbon: {
     id: 'carbon',
     name: 'Карбоновая удочка',
     price: 180,
     maxLoad: 75,
-    description: 'Легче и прочнее — справляется с крупной рыбой.',
+    stiffness: 0.6,
+    description: 'Упругая и прочная — гнётся умеренно, справляется с крупной рыбой.',
   },
   pro: {
     id: 'pro',
     name: 'Профессиональная удочка',
     price: 450,
     maxLoad: 110,
-    description: 'Инструмент настоящего рыбака для трофеев.',
+    stiffness: 0.82,
+    description: 'Жёсткий инструмент настоящего рыбака для трофеев.',
   },
 };
 

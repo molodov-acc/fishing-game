@@ -69,6 +69,8 @@ export interface Rod {
   price: number;
   /** Максимальная нагрузка удочки */
   maxLoad: number;
+  /** Жёсткость удилища, 0..1: чем выше, тем меньше гнётся под весом рыбы */
+  stiffness: number;
   description: string;
 }
 

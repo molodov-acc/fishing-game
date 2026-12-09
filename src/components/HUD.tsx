@@ -630,7 +630,7 @@ function KeepnetModal({
                   src={FISH_IMAGES[fish.fishId]}
                   alt={fish.name}
                   fallback={FISH_BY_ID[fish.fishId].emoji}
-                  className="h-7 w-7 shrink-0 text-2xl"
+                  className="h-9 w-9 shrink-0 text-2xl"
                 />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-white">{fish.name}</p>
@@ -661,7 +661,7 @@ function KeepnetModal({
                   src={FISH_IMAGES[fish.id]}
                   alt={fish.name}
                   fallback={fish.emoji}
-                  className="h-7 w-7 shrink-0 text-2xl"
+                  className="h-9 w-9 shrink-0 text-2xl"
                 />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold text-white">{fish.name}</p>
@@ -821,7 +821,7 @@ export default function HUD() {
                   src={FISH_IMAGES[lastCatch.fishId]}
                   alt={lastCatch.name}
                   fallback={FISH_BY_ID[lastCatch.fishId].emoji}
-                  className="h-9 w-9 text-2xl"
+                  className="h-11 w-11 text-2xl"
                 />
               </div>
               <div className="min-w-0">
