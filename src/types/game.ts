@@ -1,0 +1,106 @@
+export type LocationId = 'villagePond' | 'forestLake';
+
+export type FishId = 'karas' | 'plotva' | 'okun' | 'shchuka' | 'karp' | 'lesh';
+
+export type RodId = 'bamboo' | 'carbon' | 'pro';
+export type LineId = 'line2lb' | 'line4lb' | 'line6lb';
+export type BaitId = 'bread' | 'worm' | 'spinner';
+
+/** Состояния поплавка: покой, полёт заброса, ожидание, поклёвка, вываживание, трофей. */
+export type FloatState = 'idle' | 'casting' | 'waiting' | 'biting' | 'reeling' | 'caught';
+
+export interface Fish {
+  id: FishId;
+  name: string;
+  emoji: string;
+  /** Минимальный вес, кг */
+  minWeight: number;
+  /** Максимальный вес, кг */
+  maxWeight: number;
+  /** Цена за килограмм, монет */
+  pricePerKg: number;
+  favoriteBait: BaitId;
+  /** Коэффициент сопротивления: чем выше, тем сильнее рыба тянет леску */
+  resistance: number;
+  color: string;
+  description: string;
+}
+
+export interface LocationPalette {
+  skyTop: string;
+  skyBottom: string;
+  hillFar: string;
+  hillNear: string;
+  waterTop: string;
+  waterBottom: string;
+  shore: string;
+  shoreDark: string;
+}
+
+export interface Location {
+  id: LocationId;
+  name: string;
+  price: number;
+  description: string;
+  fishPool: FishId[];
+  palette: LocationPalette;
+}
+
+export interface Rod {
+  id: RodId;
+  name: string;
+  price: number;
+  /** Максимальная нагрузка удочки */
+  maxLoad: number;
+  description: string;
+}
+
+export interface Line {
+  id: LineId;
+  name: string;
+  price: number;
+  /** Прочность лески */
+  strength: number;
+  description: string;
+}
+
+export interface Bait {
+  id: BaitId;
+  name: string;
+  price: number;
+  /** Бонус к шансу поклёвки любимой рыбы */
+  biteBonus: number;
+  emoji: string;
+  description: string;
+}
+
+export interface CaughtFish {
+  id: string;
+  fishId: FishId;
+  name: string;
+  weight: number;
+  /** Итоговая цена экземпляра, монет */
+  price: number;
+  caughtAt: number;
+  locationId: LocationId;
+  isRecord?: boolean;
+}
+
+export interface CatchRecord {
+  fishId: FishId;
+  maxWeight: number;
+  count: number;
+  firstCaughtAt: number;
+}
+
+export interface Equipment {
+  rodId: RodId;
+  lineId: LineId;
+  baitId: BaitId;
+}
+
+export interface Inventory {
+  rods: RodId[];
+  lines: LineId[];
+  baits: BaitId[];
+}
