@@ -1,0 +1,68 @@
+import locationsJson from './locations.json';
+import type { FishId, Location, LocationId, LocationPalette } from '../types/game';
+
+/**
+ * Конфиг локаций лежит в `src/data/locations.json`.
+ * JSON не поддерживает комментарии, поэтому схема описана здесь.
+ *
+ * Схема каждой записи:
+ * {
+ *   "id": string,             // уникальный id (используется как LocationId)
+ *   "name": string,           // название
+ *   "price": number,          // стоимость открытия (0 — бесплатно)
+ *   "description": string,    // описание
+ *   "fishPool": string[],     // id рыб (см. FISH_BY_ID), которые здесь водятся
+ *   "background": string,     // путь к фоновой картинке (public/assets/...)
+ *   "horizonRatio": number,   // 0..1 — доля высоты, где начинается вода
+ *   "shoreRatio": number,     // 0..1 — доля высоты, где начинается берег
+ *   "effects": "light" | "none", // живые эффекты воды поверх фона
+ *   "palette": {              // процедурная палитра (используется, если нет картинки)
+ *     "skyTop": string,
+ *     "skyBottom": string,
+ *     "hillFar": string,
+ *     "hillNear": string,
+ *     "waterTop": string,
+ *     "waterBottom": string,
+ *     "shore": string,
+ *     "shoreDark": string
+ *   }
+ * }
+ *
+ * Чтобы добавить локацию — скопируйте запись и поменяйте id/name/fishPool/background/price.
+ */
+
+interface RawLocation {
+  id: string;
+  name: string;
+  price: number;
+  description: string;
+  fishPool: string[];
+  background: string;
+  foreground?: string | null;
+  horizonRatio?: number;
+  shoreRatio?: number;
+  effects?: 'light' | 'none';
+  palette: LocationPalette;
+}
+
+const rawLocations = locationsJson as RawLocation[];
+
+export const LOCATIONS: Location[] = rawLocations.map((item) => ({
+  id: item.id as LocationId,
+  name: item.name,
+  price: item.price,
+  description: item.description,
+  fishPool: item.fishPool as FishId[],
+  palette: item.palette,
+  visual: {
+    background: item.background,
+    foreground: item.foreground ?? undefined,
+    horizonRatio: item.horizonRatio,
+    shoreRatio: item.shoreRatio,
+    effects: item.effects,
+  },
+}));
+
+export const LOCATIONS_BY_ID: Record<LocationId, Location> = Object.fromEntries(
+  LOCATIONS.map((location) => [location.id, location] as const),
+);

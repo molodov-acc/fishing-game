@@ -4,9 +4,9 @@ import type { PersistOptions } from 'zustand/middleware';
 import {
   BAITS_BY_ID,
   LINES_BY_ID,
-  LOCATIONS_BY_ID,
   RODS_BY_ID,
 } from '../data/gameData';
+import { LOCATIONS_BY_ID } from '../data/locations';
 import type {
   BaitId,
   CaughtFish,
@@ -19,15 +19,19 @@ import type {
   RodId,
 } from '../types/game';
 
+export type BaitStock = Record<BaitId, number>;
+
 export interface GameState {
   balance: number;
   inventory: Inventory;
   equipment: Equipment;
+  baitStock: BaitStock;
   keepnet: CaughtFish[];
   records: Partial<Record<FishId, CatchRecord>>;
   currentLocation: LocationId;
   unlockedLocations: LocationId[];
   lastCatch: CaughtFish | null;
+  soundEnabled: boolean;
 
   buyRod: (id: RodId) => boolean;
   buyLine: (id: LineId) => boolean;
@@ -35,11 +39,13 @@ export interface GameState {
   equipRod: (id: RodId) => boolean;
   equipLine: (id: LineId) => boolean;
   equipBait: (id: BaitId) => boolean;
+  consumeBait: () => boolean;
   unlockLocation: (id: LocationId) => boolean;
   setLocation: (id: LocationId) => void;
   addCatch: (item: CaughtFish) => void;
   dismissCatch: () => void;
   sellAll: () => number;
+  toggleSound: () => void;
 }
 
 type PersistedGameState = Pick<
@@ -47,24 +53,64 @@ type PersistedGameState = Pick<
   | 'balance'
   | 'inventory'
   | 'equipment'
+  | 'baitStock'
   | 'keepnet'
   | 'records'
   | 'currentLocation'
   | 'unlockedLocations'
+  | 'soundEnabled'
 >;
 
 const persistOptions: PersistOptions<GameState, PersistedGameState> = {
   name: 'cozy-fishing-save',
-  version: 1,
+  version: 2,
   partialize: (state) => ({
     balance: state.balance,
     inventory: state.inventory,
     equipment: state.equipment,
+    baitStock: state.baitStock,
     keepnet: state.keepnet,
     records: state.records,
     currentLocation: state.currentLocation,
     unlockedLocations: state.unlockedLocations,
+    soundEnabled: state.soundEnabled,
   }),
+  migrate: (persistedState, version) => {
+    const persisted = persistedState as Record<string, unknown>;
+    if (version >= 2) {
+      return persisted as unknown as PersistedGameState;
+    }
+
+    const legacyInventory = persisted.inventory as
+      | { rods?: RodId[]; lines?: LineId[]; baits?: BaitId[] }
+      | undefined;
+    const legacyEquipment = persisted.equipment as Partial<Equipment> | undefined;
+    const ownedBaits = legacyInventory?.baits ?? ['bread'];
+    const baitStock: BaitStock = {
+      bread: 10,
+      worm: ownedBaits.includes('worm') ? 10 : 0,
+      spinner: ownedBaits.includes('spinner') ? 5 : 0,
+    };
+    const equipment: Equipment = {
+      rodId: legacyEquipment?.rodId ?? 'bamboo',
+      lineId: legacyEquipment?.lineId ?? 'line2lb',
+      baitId: legacyEquipment?.baitId ?? 'bread',
+    };
+    if (baitStock[equipment.baitId] <= 0) {
+      equipment.baitId = 'bread';
+    }
+
+    return {
+      ...persisted,
+      inventory: {
+        rods: legacyInventory?.rods ?? ['bamboo'],
+        lines: legacyInventory?.lines ?? ['line2lb'],
+      },
+      equipment,
+      baitStock,
+      soundEnabled: true,
+    } as unknown as PersistedGameState;
+  },
 };
 
 export const useGameStore = create<GameState>()(
@@ -74,21 +120,26 @@ export const useGameStore = create<GameState>()(
       inventory: {
         rods: ['bamboo'],
         lines: ['line2lb'],
-        baits: ['bread'],
       },
       equipment: {
         rodId: 'bamboo',
         lineId: 'line2lb',
         baitId: 'bread',
       },
+      baitStock: {
+        bread: 10,
+        worm: 0,
+        spinner: 0,
+      },
       keepnet: [],
       records: {},
       currentLocation: 'villagePond',
       unlockedLocations: ['villagePond'],
       lastCatch: null,
+      soundEnabled: true,
 
       buyRod: (id) => {
-        const { balance, inventory, equipment } = get();
+        const { balance, inventory } = get();
         const rod = RODS_BY_ID[id];
         if (inventory.rods.includes(id) || balance < rod.price) {
           return false;
@@ -96,13 +147,12 @@ export const useGameStore = create<GameState>()(
         set({
           balance: balance - rod.price,
           inventory: { ...inventory, rods: [...inventory.rods, id] },
-          equipment: { ...equipment, rodId: id },
         });
         return true;
       },
 
       buyLine: (id) => {
-        const { balance, inventory, equipment } = get();
+        const { balance, inventory } = get();
         const line = LINES_BY_ID[id];
         if (inventory.lines.includes(id) || balance < line.price) {
           return false;
@@ -110,21 +160,19 @@ export const useGameStore = create<GameState>()(
         set({
           balance: balance - line.price,
           inventory: { ...inventory, lines: [...inventory.lines, id] },
-          equipment: { ...equipment, lineId: id },
         });
         return true;
       },
 
       buyBait: (id) => {
-        const { balance, inventory, equipment } = get();
+        const { balance, baitStock } = get();
         const bait = BAITS_BY_ID[id];
-        if (inventory.baits.includes(id) || balance < bait.price) {
+        if (balance < bait.price) {
           return false;
         }
         set({
           balance: balance - bait.price,
-          inventory: { ...inventory, baits: [...inventory.baits, id] },
-          equipment: { ...equipment, baitId: id },
+          baitStock: { ...baitStock, [id]: (baitStock[id] ?? 0) + bait.packSize },
         });
         return true;
       },
@@ -149,10 +197,21 @@ export const useGameStore = create<GameState>()(
 
       equipBait: (id) => {
         const state = get();
-        if (!state.inventory.baits.includes(id)) {
+        if ((state.baitStock[id] ?? 0) <= 0) {
           return false;
         }
         set({ equipment: { ...state.equipment, baitId: id } });
+        return true;
+      },
+
+      consumeBait: () => {
+        const state = get();
+        const baitId = state.equipment.baitId;
+        const available = state.baitStock[baitId] ?? 0;
+        if (available <= 0) {
+          return false;
+        }
+        set({ baitStock: { ...state.baitStock, [baitId]: available - 1 } });
         return true;
       },
 
@@ -213,6 +272,8 @@ export const useGameStore = create<GameState>()(
         set({ balance: balance + total, keepnet: [] });
         return total;
       },
+
+      toggleSound: () => set((state) => ({ soundEnabled: !state.soundEnabled })),
     }),
     persistOptions,
   ),

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { drawImageCover, getImage, preloadImages } from '../assets/imageCache';
+import { playSfx } from '../audio/sfx';
+import { BOBBER_IMAGE, FISH_IMAGES, ROD_IMAGES } from '../data/assets';
 import {
   BAITS_BY_ID,
   FISH_BY_ID,
   LINES_BY_ID,
-  LOCATIONS_BY_ID,
   RODS_BY_ID,
 } from '../data/gameData';
+import { LOCATIONS_BY_ID } from '../data/locations';
 import { useGameStore } from '../store/useGameStore';
 import type { CaughtFish, Fish, FloatState, Location, LocationId } from '../types/game';
 
@@ -79,6 +82,7 @@ interface Scene {
   ripples: Ripple[];
   clouds: Cloud[];
   splashTimer: number;
+  reelTick: number;
   toast: Toast | null;
 }
 
@@ -135,6 +139,7 @@ function createScene(): Scene {
     ripples: [],
     clouds: createClouds(),
     splashTimer: 0,
+    reelTick: 0,
     toast: null,
   };
 }
@@ -163,7 +168,9 @@ function pickFish(): { fish: Fish; weight: number } | null {
   const state = useGameStore.getState();
   const location = LOCATIONS_BY_ID[state.currentLocation];
   const bait = BAITS_BY_ID[state.equipment.baitId];
-  const pool = location.fishPool.map((id) => FISH_BY_ID[id]);
+  const pool = location.fishPool
+    .map((id) => FISH_BY_ID[id])
+    .filter((fish) => fish.baits.includes(bait.id));
   if (pool.length === 0) {
     return null;
   }
@@ -209,6 +216,8 @@ function hookFish(scene: Scene) {
   scene.pending = null;
   scene.phase = 'reeling';
   scene.holding = true;
+  scene.reelTick = 0;
+  playSfx('hook');
   spawnRipple(scene, scene.float, 72, 0.8);
 }
 
@@ -225,6 +234,7 @@ function landFish(scene: Scene, hook: HookedFish) {
     locationId: store.currentLocation,
   };
   store.addCatch(caught);
+  playSfx('catch');
   scene.pending = null;
   scene.hook = null;
   scene.holding = false;
@@ -268,8 +278,9 @@ function update(scene: Scene, dt: number) {
   }
 
   const { w, h } = scene.dims;
-  scene.horizon = h * HORIZON_RATIO;
-  scene.shoreTop = h * SHORE_RATIO;
+  const location = LOCATIONS_BY_ID[scene.locationId];
+  scene.horizon = h * (location.visual.horizonRatio ?? HORIZON_RATIO);
+  scene.shoreTop = h * (location.visual.shoreRatio ?? SHORE_RATIO);
   scene.rodTip = { x: w * 0.82, y: h * 0.52 };
 
   if (scene.phase === 'reeling' && scene.hook) {
@@ -295,6 +306,7 @@ function update(scene: Scene, dt: number) {
         scene.phase = 'waiting';
         scene.waitLeft = randomBetween(3, 8);
         scene.splashTimer = 1.2;
+        playSfx('splash');
         spawnRipple(scene, scene.float, 60, 0.9);
       }
       break;
@@ -311,13 +323,15 @@ function update(scene: Scene, dt: number) {
         const pending = pickFish();
         if (!pending) {
           resetFloat(scene);
-          showToast(scene, 'Здесь сегодня не клюёт — смените наживку.', 'warn');
+          const bait = BAITS_BY_ID[useGameStore.getState().equipment.baitId];
+          showToast(scene, `На «${bait.name}» здесь не клюёт — смените наживку.`, 'warn');
         } else {
           scene.pending = pending;
           scene.phase = 'biting';
           scene.biteWindow = randomBetween(2, 2.8);
           scene.biteLeft = scene.biteWindow;
           scene.splashTimer = 0.2;
+          playSfx('bite');
           spawnRipple(scene, scene.float, 48, 0.6);
         }
       }
@@ -345,14 +359,30 @@ function update(scene: Scene, dt: number) {
         resetFloat(scene);
         break;
       }
+      if (scene.holding) {
+        scene.reelTick -= dt;
+        if (scene.reelTick <= 0) {
+          playSfx('reelTick');
+          scene.reelTick = 0.12;
+        }
+      } else {
+        scene.reelTick = 0;
+      }
+      // Баланс вываживания:
+      //   - resistance (сопротивление рыбы) ускоряет рост натяжения и замедляет подтягивание;
+      //   - power = (нагрузка удочки + прочность лески) / 80: выше → медленнее растёт
+      //     натяжение и быстрее идёт прогресс;
+      //   - удержание тянет рыбу (прогресс +, натяжение +), отпускание сбрасывает натяжение,
+      //     но рыба отплывает (прогресс -). Нужно «качать»: тянуть до ~70-85% и отпускать.
       const power = gearPower();
       if (scene.holding) {
-        const wobble = 1 + Math.sin(scene.time * 5.4 + hooked.seed) * 0.22;
-        hooked.tension += (dt * (46 + hooked.resistance * 30) * wobble) / power;
-        hooked.progress += dt * (0.24 / hooked.resistance) * (0.72 + 0.28 * Math.min(power, 2.2));
+        const wobble = 1 + Math.sin(scene.time * 5.4 + hooked.seed) * 0.2;
+        hooked.tension += (dt * (28 + hooked.resistance * 20) * wobble) / power;
+        const reelPower = 0.75 + 0.25 * Math.min(power, 2.4);
+        hooked.progress += dt * (0.3 / hooked.resistance) * reelPower;
       } else {
-        hooked.tension -= dt * 46;
-        hooked.progress -= dt * (0.055 + hooked.resistance * 0.03);
+        hooked.tension -= dt * 44;
+        hooked.progress -= dt * (0.02 + hooked.resistance * 0.025);
       }
       hooked.tension = clamp(hooked.tension, 0, 100);
 
@@ -361,8 +391,15 @@ function update(scene: Scene, dt: number) {
       }
 
       if (hooked.tension >= 100) {
+        playSfx('snap');
+        const bait = BAITS_BY_ID[useGameStore.getState().equipment.baitId];
+        if (bait.reusable) {
+          useGameStore.getState().consumeBait();
+          showToast(scene, 'Леска не выдержала — обрыв! Блесна потеряна, рыба ушла.', 'warn', 3);
+        } else {
+          showToast(scene, 'Леска не выдержала — обрыв! Рыба ушла.', 'warn', 3);
+        }
         resetFloat(scene);
-        showToast(scene, 'Леска не выдержала — обрыв! Рыба ушла.', 'warn', 3);
       } else if (hooked.progress <= 0) {
         resetFloat(scene);
         showToast(scene, 'Рыба сошла с крючка — попробуйте ещё раз.', 'warn', 3);
@@ -394,16 +431,33 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
     return;
   }
   const location = LOCATIONS_BY_ID[scene.locationId];
+  const visual = location.visual;
+  const background = visual.background ? getImage(visual.background) : null;
+
   ctx.clearRect(0, 0, w, h);
-  drawSky(ctx, scene, location);
-  drawHills(ctx, scene, location);
-  drawWater(ctx, scene, location);
-  drawShore(ctx, scene, location);
+  if (background) {
+    drawImageCover(ctx, background, w, h);
+  } else {
+    drawSky(ctx, scene, location);
+    drawHills(ctx, scene, location);
+    drawWaterBase(ctx, scene, location);
+    drawShore(ctx, scene, location);
+  }
+
+  if (visual.effects !== 'none') {
+    drawWaterOverlay(ctx, scene, Boolean(background));
+  }
   drawRod(ctx, scene);
   drawLine(ctx, scene);
   drawUnderwaterFish(ctx, scene);
   drawFloat(ctx, scene);
   drawCaughtFish(ctx, scene);
+  drawRipples(ctx, scene);
+
+  const foreground = visual.foreground ? getImage(visual.foreground) : null;
+  if (foreground) {
+    drawImageCover(ctx, foreground, w, h);
+  }
 }
 
 function drawCloud(
@@ -490,7 +544,7 @@ function drawHills(ctx: CanvasRenderingContext2D, scene: Scene, location: Locati
   ctx.fill();
 }
 
-function drawWater(ctx: CanvasRenderingContext2D, scene: Scene, location: Location) {
+function drawWaterBase(ctx: CanvasRenderingContext2D, scene: Scene, location: Location) {
   const { w, h } = scene.dims;
   const horizon = scene.horizon;
   const waterHeight = h - horizon;
@@ -510,12 +564,27 @@ function drawWater(ctx: CanvasRenderingContext2D, scene: Scene, location: Locati
     const offsetX = Math.sin(scene.time * 1.3 + index * 2.2) * 16 * p;
     ctx.fillRect(sunX - width / 2 + offsetX, y, width, 1.6 + p * 2.2);
   }
+}
 
-  for (let index = 0; index < 15; index += 1) {
-    const p = index / 14;
-    const y = horizon + Math.pow(p, 1.7) * waterHeight;
+function drawWaterOverlay(ctx: CanvasRenderingContext2D, scene: Scene, subtle: boolean) {
+  const { w } = scene.dims;
+  const horizon = scene.horizon;
+  const bottom = scene.shoreTop;
+  if (bottom <= horizon) {
+    return;
+  }
+
+  const lines = subtle ? 9 : 15;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, horizon, w, bottom - horizon);
+  ctx.clip();
+
+  for (let index = 0; index < lines; index += 1) {
+    const p = index / Math.max(1, lines - 1);
+    const y = horizon + Math.pow(p, 1.7) * (bottom - horizon);
     const amplitude = 0.8 + p * 4.5;
-    const alpha = 0.05 + p * 0.1;
+    const alpha = subtle ? 0.03 + p * 0.05 : 0.05 + p * 0.1;
     ctx.strokeStyle = `rgba(236, 252, 255, ${alpha})`;
     ctx.lineWidth = 0.7 + p * 1.5;
     ctx.beginPath();
@@ -531,7 +600,10 @@ function drawWater(ctx: CanvasRenderingContext2D, scene: Scene, location: Locati
     }
     ctx.stroke();
   }
+  ctx.restore();
+}
 
+function drawRipples(ctx: CanvasRenderingContext2D, scene: Scene) {
   for (const ripple of scene.ripples) {
     const progress = clamp(ripple.age / ripple.life, 0, 1);
     const radius = 3 + ripple.radius * easeOutCubic(progress);
@@ -645,44 +717,161 @@ function drawRod(ctx: CanvasRenderingContext2D, scene: Scene) {
   const base = { x: w * 1.06, y: h * 1.04 };
   const tip = scene.rodTip;
 
+  const rodId = useGameStore.getState().equipment.rodId;
+  const rodImage = getImage(ROD_IMAGES[rodId]);
+  if (rodImage) {
+    const deltaX = base.x - tip.x;
+    const deltaY = base.y - tip.y;
+    const length = Math.hypot(deltaX, deltaY);
+    const angle = Math.atan2(deltaY, deltaX);
+    const imageWidth = rodImage.naturalWidth || rodImage.width;
+    const imageHeight = rodImage.naturalHeight || rodImage.height;
+    const thickness = (imageHeight / imageWidth) * length;
+    ctx.save();
+    ctx.translate(tip.x, tip.y);
+    ctx.rotate(angle);
+    ctx.drawImage(rodImage, 0, -thickness / 2, length, thickness);
+    ctx.restore();
+    return;
+  }
+
   ctx.save();
   ctx.lineCap = 'round';
-  const gradient = ctx.createLinearGradient(base.x, base.y, tip.x, tip.y);
-  gradient.addColorStop(0, '#4e3521');
-  gradient.addColorStop(0.35, '#8a6238');
-  gradient.addColorStop(1, '#e3cca4');
-  ctx.strokeStyle = gradient;
-  ctx.lineWidth = 9;
-  ctx.beginPath();
-  ctx.moveTo(base.x, base.y);
-  ctx.quadraticCurveTo((base.x + tip.x) / 2 + 14, (base.y + tip.y) / 2 + 6, tip.x, tip.y);
-  ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255, 238, 202, 0.55)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  const midX = base.x * 0.5 + tip.x * 0.5;
-  const midY = base.y * 0.5 + tip.y * 0.5;
-  ctx.moveTo(midX, midY);
-  ctx.quadraticCurveTo((midX + tip.x) / 2 + 6, (midY + tip.y) / 2, tip.x, tip.y);
-  ctx.stroke();
+  const ctrl = { x: (base.x + tip.x) / 2 + 14, y: (base.y + tip.y) / 2 + 6 };
+  const along = (t: number): Vec => {
+    const mt = 1 - t;
+    return {
+      x: mt * mt * base.x + 2 * mt * t * ctrl.x + t * t * tip.x,
+      y: mt * mt * base.y + 2 * mt * t * ctrl.y + t * t * tip.y,
+    };
+  };
+  const drawShaft = (stops: Array<[number, string]>, width: number) => {
+    const gradient = ctx.createLinearGradient(base.x, base.y, tip.x, tip.y);
+    for (const [offset, color] of stops) {
+      gradient.addColorStop(offset, color);
+    }
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.quadraticCurveTo(ctrl.x, ctrl.y, tip.x, tip.y);
+    ctx.stroke();
+  };
+  const drawPerp = (t: number, half: number, style: string, width: number) => {
+    const p = along(t);
+    const next = along(Math.min(1, t + 0.02));
+    const prev = along(Math.max(0, t - 0.02));
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    ctx.strokeStyle = style;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(p.x + nx * half, p.y + ny * half);
+    ctx.lineTo(p.x - nx * half, p.y - ny * half);
+    ctx.stroke();
+  };
+  const drawGuide = (t: number, radius: number, style: string, width: number) => {
+    const p = along(t);
+    ctx.strokeStyle = style;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+  };
 
-  const reelX = base.x * 0.6 + tip.x * 0.4;
-  const reelY = base.y * 0.6 + tip.y * 0.4;
-  ctx.fillStyle = '#334155';
-  ctx.beginPath();
-  ctx.arc(reelX, reelY, 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(reelX, reelY, 4.5, 0, Math.PI * 2);
-  ctx.stroke();
+  if (rodId === 'bamboo') {
+    drawShaft(
+      [
+        [0, '#b98a3f'],
+        [0.5, '#d3ad62'],
+        [1, '#e7d28f'],
+      ],
+      10,
+    );
+    // Узлы бамбука
+    for (let index = 1; index <= 4; index += 1) {
+      drawPerp(index / 5, 5.2, 'rgba(94, 66, 32, 0.85)', 2);
+    }
+    ctx.fillStyle = '#fff3d1';
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (rodId === 'carbon') {
+    drawShaft(
+      [
+        [0, '#1a1d22'],
+        [0.45, '#3a4148'],
+        [1, '#12151a'],
+      ],
+      6,
+    );
+    // Блик
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.quadraticCurveTo(ctrl.x, ctrl.y - 3, tip.x, tip.y);
+    ctx.stroke();
+    // Пропускные кольца
+    for (let index = 1; index <= 5; index += 1) {
+      drawGuide(index / 6, 2.4, '#7f8a94', 1.2);
+    }
+    // Катушка
+    const reelPoint = along(0.42);
+    ctx.fillStyle = '#0b0d10';
+    ctx.beginPath();
+    ctx.arc(reelPoint.x, reelPoint.y + 6, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#5a6670';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(reelPoint.x, reelPoint.y + 6, 3.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#dfe6ec';
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    drawShaft(
+      [
+        [0, '#0e1420'],
+        [0.5, '#23406e'],
+        [1, '#0b0f1a'],
+      ],
+      8,
+    );
+    // Красные акценты
+    for (let index = 1; index <= 2; index += 1) {
+      drawPerp(index / 3, 4.5, 'rgba(239, 68, 68, 0.9)', 2.4);
+    }
+    // Блик
+    ctx.strokeStyle = 'rgba(160, 200, 255, 0.3)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.quadraticCurveTo(ctrl.x, ctrl.y - 2, tip.x, tip.y);
+    ctx.stroke();
+    // Золотая катушка
+    const reelPoint = along(0.4);
+    ctx.fillStyle = '#b8860b';
+    ctx.beginPath();
+    ctx.arc(reelPoint.x, reelPoint.y + 7, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffe08a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(reelPoint.x, reelPoint.y + 7, 4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ffe9b8';
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  ctx.fillStyle = '#ffe9b8';
-  ctx.beginPath();
-  ctx.arc(tip.x, tip.y, 2.6, 0, Math.PI * 2);
-  ctx.fill();
   ctx.restore();
 }
 
@@ -761,6 +950,29 @@ function drawFishShape(
   ctx.restore();
 }
 
+function drawFishSprite(
+  ctx: CanvasRenderingContext2D,
+  fish: Fish,
+  x: number,
+  y: number,
+  rotation: number,
+  scale: number,
+  wiggle: number,
+) {
+  const image = getImage(FISH_IMAGES[fish.id]);
+  if (!image) {
+    drawFishShape(ctx, x, y, fish.color, rotation, scale, wiggle);
+    return;
+  }
+  const height = 22 * scale;
+  const width = ((image.naturalWidth || image.width) / (image.naturalHeight || image.height)) * height;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation + Math.sin(wiggle) * 0.12);
+  ctx.drawImage(image, -width / 2, -height / 2, width, height);
+  ctx.restore();
+}
+
 function drawUnderwaterFish(ctx: CanvasRenderingContext2D, scene: Scene) {
   if (scene.phase !== 'reeling' || !scene.hook) {
     return;
@@ -776,7 +988,7 @@ function drawUnderwaterFish(ctx: CanvasRenderingContext2D, scene: Scene) {
 
   ctx.save();
   ctx.globalAlpha = 0.42;
-  drawFishShape(ctx, fishX, fishY, scene.hook.fish.color, angle, 1.05, scene.time * 9);
+  drawFishSprite(ctx, scene.hook.fish, fishX, fishY, angle, 1.05, scene.time * 9);
   ctx.restore();
 }
 
@@ -809,35 +1021,42 @@ function drawFloat(ctx: CanvasRenderingContext2D, scene: Scene) {
   ctx.ellipse(base.x, base.y + 5, 14, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = '#ff4d3d';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(x, y - 17);
-  ctx.lineTo(x, y - 4);
-  ctx.stroke();
+  const bobberImage = getImage(BOBBER_IMAGE);
+  if (bobberImage) {
+    const height = 30;
+    const width = ((bobberImage.naturalWidth || bobberImage.width) / (bobberImage.naturalHeight || bobberImage.height)) * height;
+    ctx.drawImage(bobberImage, x - width / 2, y - height / 2, width, height);
+  } else {
+    ctx.strokeStyle = '#ff4d3d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 17);
+    ctx.lineTo(x, y - 4);
+    ctx.stroke();
 
-  ctx.fillStyle = '#ff5a4a';
-  ctx.beginPath();
-  ctx.arc(x, y, 7, Math.PI, Math.PI * 2);
-  ctx.closePath();
-  ctx.fill();
+    ctx.fillStyle = '#ff5a4a';
+    ctx.beginPath();
+    ctx.arc(x, y, 7, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fill();
 
-  ctx.fillStyle = '#f8f4e9';
-  ctx.beginPath();
-  ctx.arc(x, y, 7, 0, Math.PI);
-  ctx.closePath();
-  ctx.fill();
+    ctx.fillStyle = '#f8f4e9';
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI);
+    ctx.closePath();
+    ctx.fill();
 
-  ctx.strokeStyle = 'rgba(90, 40, 30, 0.28)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(x, y, 7, 0, Math.PI * 2);
-  ctx.stroke();
+    ctx.strokeStyle = 'rgba(90, 40, 30, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.stroke();
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-  ctx.beginPath();
-  ctx.arc(x - 2.4, y - 2.6, 1.7, 0, Math.PI * 2);
-  ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+    ctx.beginPath();
+    ctx.arc(x - 2.4, y - 2.6, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   if (scene.phase === 'biting') {
     const bubbleY = y - 36 - Math.sin(scene.time * 9) * 3;
@@ -865,7 +1084,7 @@ function drawCaughtFish(ctx: CanvasRenderingContext2D, scene: Scene) {
 
   ctx.save();
   ctx.globalAlpha = progress > 0.85 ? Math.max(0, (1 - progress) / 0.15) : 1;
-  drawFishShape(ctx, x, y, scene.caught.fish.color, -0.55 + progress * 0.3, 1.7, scene.time * 12);
+  drawFishSprite(ctx, scene.caught.fish, x, y, -0.55 + progress * 0.3, 1.7, scene.time * 12);
   ctx.restore();
 }
 
@@ -906,8 +1125,9 @@ export default function FishingCanvas() {
       canvas.style.height = `${height}px`;
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       scene.dims = { w: width, h: height };
-      scene.horizon = height * HORIZON_RATIO;
-      scene.shoreTop = height * SHORE_RATIO;
+      const location = LOCATIONS_BY_ID[useGameStore.getState().currentLocation];
+      scene.horizon = height * (location.visual.horizonRatio ?? HORIZON_RATIO);
+      scene.shoreTop = height * (location.visual.shoreRatio ?? SHORE_RATIO);
       scene.rodTip = { x: width * 0.82, y: height * 0.52 };
       resetFloat(scene);
     };
@@ -973,6 +1193,29 @@ export default function FishingCanvas() {
         return;
       }
 
+      const store = useGameStore.getState();
+      const bait = BAITS_BY_ID[store.equipment.baitId];
+      if (bait.reusable) {
+        if ((store.baitStock[bait.id] ?? 0) <= 0) {
+          showToast(
+            scene,
+            `${bait.name}: приманка закончилась. Купите в магазине или смените приманку.`,
+            'warn',
+            3.4,
+          );
+          return;
+        }
+      } else if (!store.consumeBait()) {
+        showToast(
+          scene,
+          `${bait.name}: наживка закончилась. Купите в магазине или смените наживку.`,
+          'warn',
+          3.4,
+        );
+        return;
+      }
+      playSfx('cast');
+
       const target = {
         x: clamp(x, 50, scene.dims.w - 50),
         y: clamp(y, waterTop + 26, scene.shoreTop - 30),
@@ -1017,6 +1260,14 @@ export default function FishingCanvas() {
       }
     };
 
+    preloadImages([
+      BOBBER_IMAGE,
+      ...Object.values(ROD_IMAGES),
+      ...Object.values(LOCATIONS_BY_ID).flatMap((location) => [
+        location.visual.background,
+        location.visual.foreground,
+      ]),
+    ]);
     resize();
     window.addEventListener('resize', resize);
     canvas.addEventListener('pointerdown', onPointerDown);

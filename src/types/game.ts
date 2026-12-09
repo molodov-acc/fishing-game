@@ -1,4 +1,5 @@
-export type LocationId = 'villagePond' | 'forestLake';
+/** Идентификатор локации: обычная строка, чтобы новые локации добавлялись без правки типов. */
+export type LocationId = string;
 
 export type FishId = 'karas' | 'plotva' | 'okun' | 'shchuka' | 'karp' | 'lesh';
 
@@ -20,6 +21,8 @@ export interface Fish {
   /** Цена за килограмм, монет */
   pricePerKg: number;
   favoriteBait: BaitId;
+  /** Наживки, на которые эта рыба реально клюёт (совместимость «рыба ↔ наживка») */
+  baits: BaitId[];
   /** Коэффициент сопротивления: чем выше, тем сильнее рыба тянет леску */
   resistance: number;
   color: string;
@@ -37,6 +40,19 @@ export interface LocationPalette {
   shoreDark: string;
 }
 
+export interface LocationVisual {
+  /** Путь к фоновой картинке локации (public/assets/...) */
+  background?: string;
+  /** Необязательный передний план с прозрачностью */
+  foreground?: string;
+  /** Доля высоты, где начинается вода (0..1) */
+  horizonRatio?: number;
+  /** Доля высоты, где начинается берег (0..1) */
+  shoreRatio?: number;
+  /** Живые эффекты воды поверх фона */
+  effects?: 'light' | 'none';
+}
+
 export interface Location {
   id: LocationId;
   name: string;
@@ -44,6 +60,7 @@ export interface Location {
   description: string;
   fishPool: FishId[];
   palette: LocationPalette;
+  visual: LocationVisual;
 }
 
 export interface Rod {
@@ -67,11 +84,16 @@ export interface Line {
 export interface Bait {
   id: BaitId;
   name: string;
+  /** Цена упаковки наживки, монет */
   price: number;
+  /** Сколько штук в упаковке */
+  packSize: number;
   /** Бонус к шансу поклёвки любимой рыбы */
   biteBonus: number;
   emoji: string;
   description: string;
+  /** true — многоразовая приманка (блесна): тратится только при обрыве лески */
+  reusable: boolean;
 }
 
 export interface CaughtFish {
@@ -102,5 +124,4 @@ export interface Equipment {
 export interface Inventory {
   rods: RodId[];
   lines: LineId[];
-  baits: BaitId[];
 }

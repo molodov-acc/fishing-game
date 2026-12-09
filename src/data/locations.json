@@ -1,0 +1,44 @@
+[
+  {
+    "id": "villagePond",
+    "name": "Деревенский пруд",
+    "price": 0,
+    "description": "Тихий пруд за околицей: тёплый берег, камыши и ленивые караси.",
+    "fishPool": ["karas", "plotva", "okun"],
+    "background": "/assets/locations/prud.jpeg",
+    "horizonRatio": 0.46,
+    "shoreRatio": 0.88,
+    "effects": "light",
+    "palette": {
+      "skyTop": "#9ed6f7",
+      "skyBottom": "#eaf7fd",
+      "hillFar": "#b7d8ad",
+      "hillNear": "#8fbf86",
+      "waterTop": "#8ecfdc",
+      "waterBottom": "#3b8fa4",
+      "shore": "#77a95e",
+      "shoreDark": "#3f6b3c"
+    }
+  },
+  {
+    "id": "forestLake",
+    "name": "Лесное озеро",
+    "price": 500,
+    "description": "Глубокое озеро в чаще леса. Здесь водятся щука, карп и лещ.",
+    "fishPool": ["okun", "shchuka", "karp", "lesh"],
+    "background": "/assets/locations/river.jpeg",
+    "horizonRatio": 0.46,
+    "shoreRatio": 0.88,
+    "effects": "light",
+    "palette": {
+      "skyTop": "#8cc8e8",
+      "skyBottom": "#dff2fb",
+      "hillFar": "#7fa98c",
+      "hillNear": "#4f7a5c",
+      "waterTop": "#6fb3c2",
+      "waterBottom": "#235e72",
+      "shore": "#5d8a4f",
+      "shoreDark": "#2f5230"
+    }
+  }
+]
