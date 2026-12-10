@@ -15,12 +15,35 @@ import type { RodSpriteAnchors } from '../data/assets';
 import {
   BAITS_BY_ID,
   FISH_BY_ID,
-  LINES_BY_ID,
+  HOOKS_BY_ID,
   RODS_BY_ID,
 } from '../data/gameData';
+import { FIGHT } from '../data/fightConfig';
 import { LOCATIONS_BY_ID } from '../data/locations';
+import { createFightState, effectiveResistance, stepFight } from '../game/fight';
+import type { FightState, HookQuality } from '../game/fight';
+import { fightGear, gearStats } from '../game/gear';
+import {
+  TIME_EMOJI,
+  TIME_LABEL,
+  WEATHER_EMOJI,
+  WEATHER_LABEL,
+  activityMultiplier,
+  globalActivity,
+  timeOfDay,
+  weatherFor,
+} from '../game/environment';
 import { useGameStore } from '../store/useGameStore';
-import type { BaitId, CaughtFish, Fish, FloatState, Location, LocationId } from '../types/game';
+import type {
+  BaitId,
+  CaughtFish,
+  Fish,
+  FloatState,
+  Location,
+  LocationId,
+  TimeOfDay,
+  Weather,
+} from '../types/game';
 
 const HORIZON_RATIO = 0.46;
 const SHORE_RATIO = 0.88;
@@ -63,13 +86,18 @@ interface Ripple {
   radius: number;
 }
 
+interface RainDrop {
+  x: number;
+  y: number;
+  speed: number;
+  length: number;
+}
+
 interface HookedFish {
   fish: Fish;
   weight: number;
   resistance: number;
-  tension: number;
-  progress: number;
-  seed: number;
+  fight: FightState;
 }
 
 interface Toast {
@@ -108,12 +136,18 @@ interface Scene {
   spinBiteTimer: number;
   pending: { fish: Fish; weight: number } | null;
   hook: HookedFish | null;
+  /** true — рыба слишком сильная для текущей снасти (поплавок дрожит сильнее). */
+  overmatched: boolean;
   holdPoint: Vec;
   caught: CaughtAnimation | null;
   caughtTimer: number;
   holding: boolean;
   ripples: Ripple[];
   clouds: Cloud[];
+  /** Игровые часы в секундах (для смены времени суток и погоды). */
+  clock: number;
+  /** Капли дождя (для погоды «дождь»). */
+  rain: RainDrop[];
   splashTimer: number;
   reelTick: number;
   toast: Toast | null;
@@ -129,6 +163,15 @@ interface UiState {
   toast: { text: string; kind: 'good' | 'warn' } | null;
   /** Имя рыбы для баннера «Клюнуло!» на блесну. */
   bite: string | null;
+  /** Фаза рывка (тизер/сам рывок) для баннера и дрожи. */
+  run: 'telegraph' | 'run' | null;
+  /** Запас сил рыбы, 0..100. */
+  stamina: number;
+  /** Контекстная подсказка внизу во время вываживания. */
+  hint: string | null;
+  /** Время суток и погода для чипа окружения. */
+  timeOfDay: TimeOfDay;
+  weather: Weather;
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -169,6 +212,12 @@ function rodFlex(): number {
 
 const randomBetween = (min: number, max: number) => min + Math.random() * (max - min);
 
+/** Текущее время суток и погода для сцены. */
+function environmentOf(scene: Scene): { period: TimeOfDay; weather: Weather } {
+  const seed = useGameStore.getState().weatherSeed;
+  return { period: timeOfDay(scene.clock), weather: weatherFor(scene.clock, seed) };
+}
+
 function createClouds(): Cloud[] {
   return Array.from({ length: 7 }, () => ({
     x: Math.random() * 1.2 - 0.1,
@@ -202,12 +251,15 @@ function createScene(): Scene {
     spinBiteTimer: 0,
     pending: null,
     hook: null,
+    overmatched: false,
     holdPoint: { x: 0, y: 0 },
     caught: null,
     caughtTimer: 0,
     holding: false,
     ripples: [],
     clouds: createClouds(),
+    clock: useGameStore.getState().playTimeSec,
+    rain: [],
     splashTimer: 0,
     reelTick: 0,
     toast: null,
@@ -226,6 +278,7 @@ function resetFloat(scene: Scene) {
   scene.phase = 'idle';
   scene.pending = null;
   scene.hook = null;
+  scene.overmatched = false;
   scene.caught = null;
   scene.caughtTimer = 0;
   scene.holding = false;
@@ -239,19 +292,23 @@ function showToast(scene: Scene, text: string, kind: 'good' | 'warn', duration =
   scene.toast = { text, kind, until: scene.time + duration };
 }
 
-function pickFish(): { fish: Fish; weight: number } | null {
+function pickFish(clock: number): { fish: Fish; weight: number } | null {
   const state = useGameStore.getState();
   const location = LOCATIONS_BY_ID[state.currentLocation];
   const bait = BAITS_BY_ID[state.equipment.baitId];
+  const period = timeOfDay(clock);
+  const weather = weatherFor(clock, state.weatherSeed);
   const pool = location.fishPool
     .map((id) => FISH_BY_ID[id])
     .filter((fish) => fish.baits.includes(bait.id));
   if (pool.length === 0) {
     return null;
   }
-  const weights = pool.map((fish) =>
-    fish.favoriteBait === bait.id ? 3 + bait.biteBonus * 6 : 0.6 + bait.biteBonus * 0.4,
-  );
+  const weights = pool.map((fish) => {
+    const base =
+      fish.favoriteBait === bait.id ? 3 + bait.biteBonus * 6 : 0.6 + bait.biteBonus * 0.4;
+    return base * activityMultiplier(fish, period, weather);
+  });
   const total = weights.reduce((sum, value) => sum + value, 0);
   let roll = Math.random() * total;
   let chosen = pool[0];
@@ -266,13 +323,6 @@ function pickFish(): { fish: Fish; weight: number } | null {
   const rawWeight = chosen.minWeight + (chosen.maxWeight - chosen.minWeight) * rollWeight;
   const weight = Math.max(0.05, Math.round(rawWeight * 100) / 100);
   return { fish: chosen, weight };
-}
-
-function gearPower(): number {
-  const { equipment } = useGameStore.getState();
-  const rod = RODS_BY_ID[equipment.rodId];
-  const line = LINES_BY_ID[equipment.lineId];
-  return Math.max(0.85, (rod.maxLoad + line.strength) / 80);
 }
 
 /**
@@ -296,7 +346,7 @@ function updateRod(scene: Scene, dt: number) {
 
   if (scene.phase === 'reeling' && scene.hook) {
     const load = clamp((scene.hook.weight * scene.hook.resistance) / 5, 0.08, 1.5);
-    targetBend = clamp((scene.hook.tension / 100) * load, 0, 1);
+    targetBend = clamp((scene.hook.fight.tension / 100) * load, 0, 1);
     pullTarget = bobberPosition(scene);
   } else if (scene.phase === 'biting') {
     targetBend = 0.14;
@@ -319,7 +369,7 @@ function updateRod(scene: Scene, dt: number) {
   // Мелкая дрожь кончика, пока рыба дёргается на крючке.
   const jitter =
     scene.phase === 'reeling' && scene.holding && scene.hook
-      ? Math.sin(scene.time * 13 + scene.hook.seed) * shift * 0.06
+      ? Math.sin(scene.time * 13 + scene.hook.fight.seed) * shift * 0.06
       : 0;
   const pull = normalizeVec({ x: pullTarget.x - restTip.x, y: pullTarget.y - restTip.y });
   const tip = {
@@ -345,14 +395,17 @@ function updateRod(scene: Scene, dt: number) {
 }
 
 /** Начинает вываживание: общий путь для поплавка (подсечка) и блесны (авто-подсечка). */
-function beginFight(scene: Scene, pending: { fish: Fish; weight: number }, position: Vec) {
+function beginFight(
+  scene: Scene,
+  pending: { fish: Fish; weight: number },
+  position: Vec,
+  quality: HookQuality,
+) {
   scene.hook = {
     fish: pending.fish,
     weight: pending.weight,
     resistance: pending.fish.resistance,
-    tension: 24,
-    progress: 0.32,
-    seed: Math.random() * 10,
+    fight: createFightState(pending.fish, pending.weight, quality),
   };
   scene.holdPoint = { ...position };
   scene.pending = null;
@@ -367,8 +420,18 @@ function hookFish(scene: Scene) {
     return;
   }
   const pending = scene.pending;
-  beginFight(scene, pending, scene.float);
+  // Качество подсечки: чем раньше клик с начала поклёвки — тем лучше.
+  const elapsed = scene.biteWindow > 0 ? 1 - scene.biteLeft / scene.biteWindow : 0;
+  const hook = HOOKS_BY_ID[useGameStore.getState().equipment.hookId];
+  const perfectWindow = FIGHT.hookWindow.base + hook.perfectBonus;
+  const quality: HookQuality =
+    elapsed < perfectWindow ? 'perfect' : elapsed < FIGHT.hookWindow.lateFrom ? 'good' : 'late';
+  beginFight(scene, pending, scene.float, quality);
   playSfx('hook');
+  if (quality === 'perfect') {
+    useGameStore.getState().bumpStat('perfectHooks');
+    showToast(scene, 'Точная подсечка!', 'good', 2);
+  }
 }
 
 function landFish(scene: Scene, hook: HookedFish) {
@@ -425,7 +488,7 @@ function bobberPosition(scene: Scene): Vec {
     return lerpVec(scene.float, retrieveTarget(scene), easeOutCubic(clamp(scene.spinProgress, 0, 1)));
   }
   if (scene.phase === 'reeling' && scene.hook) {
-    const pull = easeOutCubic(Math.min(scene.hook.progress, 1)) * 0.62;
+    const pull = easeOutCubic(Math.min(scene.hook.fight.progress, 1)) * 0.62;
     return lerpVec(scene.holdPoint, nearShorePoint(scene), pull);
   }
   return scene.float;
@@ -433,6 +496,7 @@ function bobberPosition(scene: Scene): Vec {
 
 function update(scene: Scene, dt: number) {
   scene.time += dt;
+  scene.clock += dt;
 
   const storeLocation = useGameStore.getState().currentLocation;
   if (storeLocation !== scene.locationId) {
@@ -452,6 +516,29 @@ function update(scene: Scene, dt: number) {
   }
   if (scene.ripples.length > 0) {
     scene.ripples = scene.ripples.filter((ripple) => ripple.age < ripple.life);
+  }
+
+  // Дождь: капли падают и исчезают за нижней кромкой экрана.
+  const { weather: weatherNow } = environmentOf(scene);
+  if (weatherNow === 'rain') {
+    const spawnCount = Math.min(4, Math.max(1, Math.round(dt * 90)));
+    for (let index = 0; index < spawnCount; index += 1) {
+      scene.rain.push({
+        x: Math.random() * scene.dims.w,
+        y: -20 - Math.random() * 40,
+        speed: 520 + Math.random() * 260,
+        length: 10 + Math.random() * 12,
+      });
+    }
+    if (scene.rain.length > 220) {
+      scene.rain.splice(0, scene.rain.length - 220);
+    }
+  }
+  if (scene.rain.length > 0) {
+    for (const drop of scene.rain) {
+      drop.y += drop.speed * dt;
+    }
+    scene.rain = scene.rain.filter((drop) => drop.y < scene.dims.h + 24);
   }
 
   const { h } = scene.dims;
@@ -490,7 +577,8 @@ function update(scene: Scene, dt: number) {
           showToast(scene, 'Блесна в воде — удерживайте ЛКМ или пробел, чтобы подматывать.', 'good', 2.6);
         } else {
           scene.phase = 'waiting';
-          scene.waitLeft = randomBetween(3, 8);
+          const env = environmentOf(scene);
+          scene.waitLeft = randomBetween(3, 8) / globalActivity(env.period, env.weather);
         }
       }
       break;
@@ -514,11 +602,16 @@ function update(scene: Scene, dt: number) {
         // Поклёвка на блесну случайна: рыба может взять приманку в любой момент подмотки.
         scene.spinBiteTimer -= dt;
         if (scene.spinBiteTimer <= 0) {
-          const pending = pickFish();
-          const biteChance = clamp(0.3 + bait.biteBonus * 0.5, 0.22, 0.9);
+          const pending = pickFish(scene.clock);
+          const env = environmentOf(scene);
+          const biteChance = clamp(
+            (0.3 + bait.biteBonus * 0.5) * globalActivity(env.period, env.weather),
+            0.18,
+            0.95,
+          );
           if (pending && Math.random() < biteChance) {
             playSfx('bite');
-            beginFight(scene, pending, bobberPosition(scene));
+            beginFight(scene, pending, bobberPosition(scene), 'good');
             playSfx('hook');
             // Как на поплавок: крупный баннер по центру вместо мелкого тоста.
             scene.biteFlash = {
@@ -549,7 +642,7 @@ function update(scene: Scene, dt: number) {
         scene.splashTimer = randomBetween(0.9, 1.8);
       }
       if (scene.waitLeft <= 0) {
-        const pending = pickFish();
+        const pending = pickFish(scene.clock);
         if (!pending) {
           resetFloat(scene);
           const bait = BAITS_BY_ID[useGameStore.getState().equipment.baitId];
@@ -560,6 +653,12 @@ function update(scene: Scene, dt: number) {
           scene.biteWindow = randomBetween(2, 2.8);
           scene.biteLeft = scene.biteWindow;
           scene.splashTimer = 0.2;
+          scene.overmatched =
+            effectiveResistance(pending.fish, pending.weight) >
+            gearStats(useGameStore.getState().equipment).power * 1.9;
+          if (scene.overmatched) {
+            showToast(scene, 'Слишком сильная рыба — снасть может не выдержать.', 'warn', 3);
+          }
           playSfx('bite');
           spawnRipple(scene, scene.float, 48, 0.6);
         }
@@ -597,30 +696,29 @@ function update(scene: Scene, dt: number) {
       } else {
         scene.reelTick = 0;
       }
-      // Баланс вываживания:
-      //   - resistance (сопротивление рыбы) ускоряет рост натяжения и замедляет подтягивание;
-      //   - power = (нагрузка удочки + прочность лески) / 80: выше → медленнее растёт
-      //     натяжение и быстрее идёт прогресс;
-      //   - удержание тянет рыбу (прогресс +, натяжение +), отпускание сбрасывает натяжение,
-      //     но рыба отплывает (прогресс -). Нужно «качать»: тянуть до ~70-85% и отпускать.
-      const power = gearPower();
-      if (scene.holding) {
-        const wobble = 1 + Math.sin(scene.time * 5.4 + hooked.seed) * 0.2;
-        hooked.tension += (dt * (28 + hooked.resistance * 20) * wobble) / power;
-        const reelPower = 0.75 + 0.25 * Math.min(power, 2.4);
-        hooked.progress += dt * (0.3 / hooked.resistance) * reelPower;
-      } else {
-        hooked.tension -= dt * 44;
-        hooked.progress -= dt * (0.02 + hooked.resistance * 0.025);
+
+      const prevRunPhase = hooked.fight.runPhase;
+      const event = stepFight(
+        hooked.fight,
+        dt,
+        scene.holding,
+        fightGear(useGameStore.getState().equipment),
+      );
+
+      if (hooked.fight.runPhase === 'telegraph' && prevRunPhase !== 'telegraph') {
+        playSfx('run');
       }
-      hooked.tension = clamp(hooked.tension, 0, 100);
+      if (hooked.fight.tension > 90) {
+        playSfx('creak');
+      }
 
       if (scene.holding && Math.random() < dt * 6) {
         spawnRipple(scene, bobberPosition(scene), randomBetween(18, 34), 0.55);
       }
 
-      if (hooked.tension >= 100) {
+      if (event === 'snap') {
         playSfx('snap');
+        useGameStore.getState().bumpStat('snapped');
         const bait = BAITS_BY_ID[useGameStore.getState().equipment.baitId];
         if (bait.reusable) {
           useGameStore.getState().consumeBait();
@@ -629,10 +727,15 @@ function update(scene: Scene, dt: number) {
           showToast(scene, 'Леска не выдержала — обрыв! Рыба ушла.', 'warn', 3);
         }
         resetFloat(scene);
-      } else if (hooked.progress <= 0) {
+      } else if (event === 'escape') {
+        useGameStore.getState().bumpStat('escaped');
         resetFloat(scene);
         showToast(scene, 'Рыба сошла с крючка — попробуйте ещё раз.', 'warn', 3);
-      } else if (hooked.progress >= 1) {
+      } else if (event === 'slack') {
+        useGameStore.getState().bumpStat('escaped');
+        resetFloat(scene);
+        showToast(scene, 'Крючок выпал — не давайте леске провисать.', 'warn', 3);
+      } else if (event === 'land') {
         landFish(scene, hooked);
       }
       break;
@@ -651,6 +754,58 @@ function update(scene: Scene, dt: number) {
 
     default:
       break;
+  }
+}
+
+/** Тонировка сцены по времени суток и погоде; ночью — звёзды, в дождь — капли. */
+function drawEnvironmentOverlay(ctx: CanvasRenderingContext2D, scene: Scene) {
+  const { period, weather } = environmentOf(scene);
+  const { w, h } = scene.dims;
+
+  if (period === 'night') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 26, 58, 0.42)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+    for (let index = 0; index < 28; index += 1) {
+      const sx = ((index * 0.61803398875) % 1) * w;
+      const sy = ((index * 0.38196601125) % 1) * scene.horizon * 0.9;
+      ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(scene.time * 0.8 + index));
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (period === 'evening') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 138, 59, 0.16)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (period === 'morning') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 216, 150, 0.1)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  if (weather === 'cloudy') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(120, 132, 146, 0.12)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (weather === 'rain') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(72, 92, 112, 0.2)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(190, 214, 232, 0.55)';
+    ctx.lineWidth = 1.4;
+    for (const drop of scene.rain) {
+      ctx.beginPath();
+      ctx.moveTo(drop.x, drop.y);
+      ctx.lineTo(drop.x, drop.y + drop.length);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 }
 
@@ -691,6 +846,7 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   if (foreground) {
     drawImageCover(ctx, foreground, w, h);
   }
+  drawEnvironmentOverlay(ctx, scene);
 }
 
 function drawCloud(
@@ -1166,6 +1322,17 @@ function drawLine(ctx: CanvasRenderingContext2D, scene: Scene) {
   ctx.moveTo(start.x, start.y);
   ctx.quadraticCurveTo(midX, midY, lineEnd.x, lineEnd.y);
   ctx.stroke();
+
+  // При критическом натяжении леска «гудит»: красная вибрация вдоль нити.
+  if (scene.phase === 'reeling' && scene.hook && scene.hook.fight.tension > 90) {
+    const buzz = Math.sin(scene.time * 60) * 1.5;
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(start.x + buzz, start.y - buzz);
+    ctx.quadraticCurveTo(midX - buzz, midY, lineEnd.x + buzz, lineEnd.y - buzz);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -1247,7 +1414,7 @@ function drawUnderwaterFish(ctx: CanvasRenderingContext2D, scene: Scene) {
   const dirX = scene.holdPoint.x - scene.rodTip.x;
   const dirY = scene.holdPoint.y - scene.rodTip.y;
   const length = Math.hypot(dirX, dirY) || 1;
-  const distance = 20 + (1 - scene.hook.progress) * 78;
+  const distance = 20 + (1 - scene.hook.fight.progress) * 78;
   const fishX = bobber.x + (dirX / length) * distance;
   const fishY = Math.max(scene.horizon + 18, bobber.y + (dirY / length) * distance);
 
@@ -1316,11 +1483,23 @@ function drawFloat(ctx: CanvasRenderingContext2D, scene: Scene) {
     sway = Math.sin(scene.time * 1.3) * 1.2;
   } else if (scene.phase === 'biting') {
     const biteProgress = 1 - scene.biteLeft / scene.biteWindow;
-    dip = biteProgress * 11 + Math.sin(scene.time * 22) * 2.6 * (0.4 + biteProgress);
-    sway = Math.sin(scene.time * 17) * 2;
+    const shake = scene.overmatched ? 1.8 : 1;
+    dip = biteProgress * 11 + Math.sin(scene.time * 22) * 2.6 * (0.4 + biteProgress) * shake;
+    sway = Math.sin(scene.time * 17) * 2 * shake;
   } else if (scene.phase === 'reeling') {
-    dip = scene.holding ? Math.sin(scene.time * 24) * 1.8 : Math.sin(scene.time * 3);
-    sway = scene.holding ? Math.sin(scene.time * 21) * 2.4 : 0;
+    const fight = scene.hook?.fight;
+    if (fight?.runPhase === 'telegraph') {
+      // Тизер: поплавок предупреждающе дрожит.
+      dip = Math.sin(scene.time * 30) * 3;
+      sway = Math.sin(scene.time * 26) * 1.6;
+    } else if (fight?.runPhase === 'run') {
+      // Рывок: глубокое погружение поплавка.
+      dip = 9 + Math.sin(scene.time * 18) * 2.4;
+      sway = Math.sin(scene.time * 14) * 2.2;
+    } else {
+      dip = scene.holding ? Math.sin(scene.time * 24) * 1.8 : Math.sin(scene.time * 3);
+      sway = scene.holding ? Math.sin(scene.time * 21) * 2.4 : 0;
+    }
   }
 
   const x = base.x + sway;
@@ -1394,6 +1573,15 @@ function drawFloat(ctx: CanvasRenderingContext2D, scene: Scene) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('!', x, bubbleY + 1);
+  }
+
+  // Критическое натяжение: красная пульсация вокруг поплавка.
+  if (scene.phase === 'reeling' && scene.hook && scene.hook.fight.tension > 90) {
+    const pulse = 0.5 + Math.sin(scene.time * 20) * 0.5;
+    ctx.fillStyle = `rgba(255, 60, 50, ${0.2 + pulse * 0.35})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, 16 + pulse * 4, 7 + pulse * 2, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -1474,6 +1662,11 @@ export default function FishingCanvas() {
     holding: false,
     toast: null,
     bite: null,
+    run: null,
+    stamina: 100,
+    hint: null,
+    timeOfDay: 'day',
+    weather: 'clear',
   });
   const equippedBaitId = useGameStore((state) => state.equipment.baitId);
 
@@ -1515,11 +1708,26 @@ export default function FishingCanvas() {
     const emitUi = () => {
       const toast = scene.toast;
       const bite = scene.biteFlash?.name ?? null;
-      const tension = Math.round(scene.hook?.tension ?? 0);
+      const fight = scene.hook?.fight;
+      const tension = Math.round(fight?.tension ?? 0);
       const progress = Math.round(
-        (scene.phase === 'spinning' ? scene.spinProgress : scene.hook?.progress ?? 0) * 100,
+        (scene.phase === 'spinning' ? scene.spinProgress : fight?.progress ?? 0) * 100,
       );
-      const key = `${scene.phase}|${scene.holding}|${tension}|${progress}|${toast?.text ?? ''}|${toast?.kind ?? ''}|${bite ?? ''}`;
+      const run: UiState['run'] =
+        fight?.runPhase === 'run' ? 'run' : fight?.runPhase === 'telegraph' ? 'telegraph' : null;
+      const stamina = Math.round((fight?.stamina ?? 1) * 100);
+      const hint =
+        run === 'run'
+          ? 'Рывок! Отпустите леску!'
+          : run === 'telegraph'
+            ? 'Готовьтесь — рывок!'
+            : scene.phase === 'reeling'
+              ? scene.holding
+                ? 'Тяните, но не порвите леску!'
+                : 'Удерживайте ЛКМ или пробел, чтобы тянуть'
+              : null;
+      const env = environmentOf(scene);
+      const key = `${scene.phase}|${scene.holding}|${tension}|${progress}|${run ?? ''}|${stamina}|${toast?.text ?? ''}|${toast?.kind ?? ''}|${bite ?? ''}|${env.period}|${env.weather}`;
       if (key === lastKey) {
         return;
       }
@@ -1531,6 +1739,11 @@ export default function FishingCanvas() {
         holding: scene.holding,
         toast: toast ? { text: toast.text, kind: toast.kind } : null,
         bite,
+        run,
+        stamina,
+        hint,
+        timeOfDay: env.period,
+        weather: env.weather,
       });
     };
 
@@ -1540,7 +1753,7 @@ export default function FishingCanvas() {
       update(scene, dt);
       drawScene(context, scene);
 
-      const phaseKey = `${scene.phase}|${scene.holding}|${scene.toast?.text ?? ''}|${scene.toast?.kind ?? ''}|${scene.biteFlash?.name ?? ''}`;
+      const phaseKey = `${scene.phase}|${scene.holding}|${scene.hook?.fight.runPhase ?? ''}|${scene.toast?.text ?? ''}|${scene.toast?.kind ?? ''}|${scene.biteFlash?.name ?? ''}`;
       if (phaseKey !== lastPhaseKey) {
         lastPhaseKey = phaseKey;
         lastEmit = scene.time;
@@ -1672,6 +1885,7 @@ export default function FishingCanvas() {
     raf = requestAnimationFrame(frame);
 
     return () => {
+      useGameStore.getState().syncPlayTime(scene.clock);
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
       canvas.removeEventListener('pointerdown', onPointerDown);
@@ -1692,6 +1906,13 @@ export default function FishingCanvas() {
     <section className="absolute inset-0 overflow-hidden bg-slate-900">
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" />
 
+      <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
+        <div className="rounded-full border border-white/15 bg-slate-950/50 px-3 py-1 text-[11px] font-semibold text-white/75 shadow-lg backdrop-blur-md">
+          {TIME_EMOJI[ui.timeOfDay]} {TIME_LABEL[ui.timeOfDay]} · {WEATHER_EMOJI[ui.weather]}{' '}
+          {WEATHER_LABEL[ui.weather]}
+        </div>
+      </div>
+
       {ui.phase === 'biting' || ui.bite ? (
         <div className="pointer-events-none absolute inset-x-0 top-[24%] z-10 flex justify-center">
           <div className="animate-bite rounded-2xl border border-amber-200/60 bg-amber-400/95 px-6 py-3 text-center shadow-2xl shadow-amber-500/40">
@@ -1707,6 +1928,17 @@ export default function FishingCanvas() {
         </div>
       ) : null}
 
+      {ui.run ? (
+        <div className="pointer-events-none absolute inset-x-0 top-[24%] z-10 flex justify-center">
+          <div className="animate-bite rounded-2xl border border-red-300/60 bg-red-500/95 px-6 py-3 text-center shadow-2xl shadow-red-500/40">
+            <p className="text-2xl font-black tracking-wide text-red-50 drop-shadow-sm">
+              {ui.run === 'telegraph' ? 'Готовьтесь…' : 'Рывок!'}
+            </p>
+            <p className="text-xs font-semibold text-red-100/90">Отпустите леску!</p>
+          </div>
+        </div>
+      ) : null}
+
       {ui.phase === 'reeling' ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-6 z-10 flex justify-center px-4">
           <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/60 px-5 py-4 text-white shadow-2xl backdrop-blur-md">
@@ -1714,7 +1946,8 @@ export default function FishingCanvas() {
               <span>Натяжение лески</span>
               <span className={`tabular-nums ${tensionText}`}>{ui.tension}%</span>
             </div>
-            <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-white/10">
+            <div className="relative mt-1.5 h-2.5 overflow-hidden rounded-full bg-white/10">
+              <div className="absolute inset-y-0 left-[45%] w-[40%] bg-emerald-400/25" />
               <div
                 className={`h-full rounded-full transition-[width] duration-75 ${tensionColor}`}
                 style={{ width: `${ui.tension}%` }}
@@ -1730,11 +1963,17 @@ export default function FishingCanvas() {
                 style={{ width: `${ui.progress}%` }}
               />
             </div>
-            <p className="mt-3 text-center text-[11px] text-white/55">
-              {ui.holding
-                ? 'Тяните, но не порвите леску!'
-                : 'Удерживайте ЛКМ или пробел, чтобы тянуть'}
-            </p>
+            <div className="mt-3 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-white/55">
+              <span>Силы рыбы</span>
+              <span className="tabular-nums text-amber-300">{ui.stamina}%</span>
+            </div>
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-amber-400 transition-[width] duration-150"
+                style={{ width: `${ui.stamina}%` }}
+              />
+            </div>
+            <p className="mt-3 text-center text-[11px] text-white/55">{ui.hint}</p>
           </div>
         </div>
       ) : null}

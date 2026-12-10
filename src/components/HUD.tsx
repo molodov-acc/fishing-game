@@ -2,6 +2,7 @@ import {
   Check,
   Coins,
   Fish,
+  Medal,
   Store,
   Trophy,
   Volume2,
@@ -13,23 +14,30 @@ import type { LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { playSfx } from '../audio/sfx';
+import { ACHIEVEMENTS } from '../data/achievements';
 import { BAIT_IMAGES, FISH_IMAGES } from '../data/assets';
 import {
   BAITS,
   BAITS_BY_ID,
   FISH,
   FISH_BY_ID,
+  HOOKS,
+  HOOKS_BY_ID,
   LINES,
   LINES_BY_ID,
+  REELS,
+  REELS_BY_ID,
   RODS,
   RODS_BY_ID,
 } from '../data/gameData';
+import { FIGHT } from '../data/fightConfig';
 import { LOCATIONS } from '../data/locations';
+import { gearStats } from '../game/gear';
 import { useGameStore } from '../store/useGameStore';
 import type { Bait, LocationId } from '../types/game';
 import SpriteIcon from './SpriteIcon';
 
-type ModalKind = 'tackle' | 'shop' | 'keepnet' | null;
+type ModalKind = 'tackle' | 'shop' | 'keepnet' | 'achievements' | null;
 
 function ToolbarButton({
   icon: Icon,
@@ -317,9 +325,13 @@ function ShopModal({ onClose }: { onClose: () => void }) {
   const unlockedLocations = useGameStore((state) => state.unlockedLocations);
   const buyRod = useGameStore((state) => state.buyRod);
   const buyLine = useGameStore((state) => state.buyLine);
+  const buyReel = useGameStore((state) => state.buyReel);
+  const buyHook = useGameStore((state) => state.buyHook);
   const buyBait = useGameStore((state) => state.buyBait);
   const equipRod = useGameStore((state) => state.equipRod);
   const equipLine = useGameStore((state) => state.equipLine);
+  const equipReel = useGameStore((state) => state.equipReel);
+  const equipHook = useGameStore((state) => state.equipHook);
   const equipBait = useGameStore((state) => state.equipBait);
   const unlockLocation = useGameStore((state) => state.unlockLocation);
 
@@ -338,6 +350,30 @@ function ShopModal({ onClose }: { onClose: () => void }) {
   const handleBuyBait = (id: (typeof BAITS)[number]['id']) => {
     if (buyBait(id)) {
       playSfx('coins');
+    }
+  };
+
+  const handleBuyReel = (id: (typeof REELS)[number]['id']) => {
+    if (buyReel(id)) {
+      playSfx('coins');
+    }
+  };
+
+  const handleBuyHook = (id: (typeof HOOKS)[number]['id']) => {
+    if (buyHook(id)) {
+      playSfx('coins');
+    }
+  };
+
+  const handleEquipReel = (id: (typeof REELS)[number]['id']) => {
+    if (equipReel(id)) {
+      playSfx('ui');
+    }
+  };
+
+  const handleEquipHook = (id: (typeof HOOKS)[number]['id']) => {
+    if (equipHook(id)) {
+      playSfx('ui');
     }
   };
 
@@ -405,6 +441,40 @@ function ShopModal({ onClose }: { onClose: () => void }) {
         ))}
       </div>
 
+      <SectionLabel>Катушки</SectionLabel>
+      <div className="space-y-2">
+        {REELS.map((reel) => (
+          <GearShopRow
+            key={reel.id}
+            name={reel.name}
+            description={reel.description}
+            price={reel.price}
+            owned={inventory.reels.includes(reel.id)}
+            equipped={equipment.reelId === reel.id}
+            canAfford={balance >= reel.price}
+            onBuy={() => handleBuyReel(reel.id)}
+            onEquip={() => handleEquipReel(reel.id)}
+          />
+        ))}
+      </div>
+
+      <SectionLabel>Крючки</SectionLabel>
+      <div className="space-y-2">
+        {HOOKS.map((hook) => (
+          <GearShopRow
+            key={hook.id}
+            name={hook.name}
+            description={hook.description}
+            price={hook.price}
+            owned={inventory.hooks.includes(hook.id)}
+            equipped={equipment.hookId === hook.id}
+            canAfford={balance >= hook.price}
+            onBuy={() => handleBuyHook(hook.id)}
+            onEquip={() => handleEquipHook(hook.id)}
+          />
+        ))}
+      </div>
+
       <SectionLabel>Наживки</SectionLabel>
       <div className="space-y-2">
         {BAITS.map((bait) => (
@@ -450,14 +520,17 @@ function TackleModal({
   const baitStock = useGameStore((state) => state.baitStock);
   const equipRod = useGameStore((state) => state.equipRod);
   const equipLine = useGameStore((state) => state.equipLine);
+  const equipReel = useGameStore((state) => state.equipReel);
+  const equipHook = useGameStore((state) => state.equipHook);
   const equipBait = useGameStore((state) => state.equipBait);
 
   const rod = RODS_BY_ID[equipment.rodId];
   const line = LINES_BY_ID[equipment.lineId];
+  const reel = REELS_BY_ID[equipment.reelId];
+  const hook = HOOKS_BY_ID[equipment.hookId];
   const equippedBait = BAITS_BY_ID[equipment.baitId];
   const equippedStock = baitStock[equipment.baitId] ?? 0;
-  const rating = Math.round((rod.maxLoad + line.strength) / 2);
-  const tier = rating < 45 ? 'Лёгкая' : rating < 70 ? 'Крепкая' : 'Трофейная';
+  const stats = gearStats(equipment);
 
   const handleEquipRod = (id: (typeof RODS)[number]['id']) => {
     if (equipRod(id)) {
@@ -473,6 +546,18 @@ function TackleModal({
 
   const handleEquipBait = (id: (typeof BAITS)[number]['id']) => {
     if (equipBait(id)) {
+      playSfx('ui');
+    }
+  };
+
+  const handleEquipReel = (id: (typeof REELS)[number]['id']) => {
+    if (equipReel(id)) {
+      playSfx('ui');
+    }
+  };
+
+  const handleEquipHook = (id: (typeof HOOKS)[number]['id']) => {
+    if (equipHook(id)) {
       playSfx('ui');
     }
   };
@@ -495,7 +580,15 @@ function TackleModal({
             {line.strength}
           </p>
           <p>
-            Класс: <span className="font-semibold text-amber-300">{tier}</span> · мощность {rating}
+            Катушка: <span className="font-semibold text-white/90">{reel.name}</span>
+          </p>
+          <p>
+            Крючок: <span className="font-semibold text-white/90">{hook.name}</span>
+          </p>
+          <p>
+            Мощность <span className="font-semibold text-white/90">{stats.power.toFixed(2)}</span> ·{' '}
+            Контроль <span className="font-semibold text-white/90">{stats.control.toFixed(2)}</span> ·{' '}
+            Класс: <span className="font-semibold text-amber-300">{stats.tier}</span>
           </p>
         </div>
       </div>
@@ -535,6 +628,34 @@ function TackleModal({
             description={`Прочность: ${item.strength}`}
             active={equipment.lineId === item.id}
             onClick={() => handleEquipLine(item.id)}
+          />
+        ))}
+      </div>
+
+      <SectionLabel>Катушка</SectionLabel>
+      <div className="space-y-2">
+        {REELS.filter((item) => inventory.reels.includes(item.id)).map((item) => (
+          <EquipRow
+            key={item.id}
+            name={item.name}
+            description={`Скорость ×${item.ratio.toFixed(1)} · фрикцион ${item.drag.toFixed(2)}`}
+            active={equipment.reelId === item.id}
+            onClick={() => handleEquipReel(item.id)}
+          />
+        ))}
+      </div>
+
+      <SectionLabel>Крючок</SectionLabel>
+      <div className="space-y-2">
+        {HOOKS.filter((item) => inventory.hooks.includes(item.id)).map((item) => (
+          <EquipRow
+            key={item.id}
+            name={item.name}
+            description={`Удержание ×${item.grip.toFixed(2)} · подсечка ${Math.round(
+              (FIGHT.hookWindow.base + item.perfectBonus) * 100,
+            )}%`}
+            active={equipment.hookId === item.id}
+            onClick={() => handleEquipHook(item.id)}
           />
         ))}
       </div>
@@ -648,6 +769,9 @@ function KeepnetModal({
         )
       ) : (
         <div className="space-y-2">
+          <p className="mb-1 text-xs text-white/50">
+            Поймано видов: {Object.keys(records).length} из {FISH.length}
+          </p>
           {FISH.map((fish) => {
             const record = records[fish.id];
             return (
@@ -704,6 +828,70 @@ function KeepnetModal({
   );
 }
 
+function AchievementsModal({ onClose }: { onClose: () => void }) {
+  const achievements = useGameStore((state) => state.achievements);
+  const stats = useGameStore((state) => state.stats);
+  const records = useGameStore((state) => state.records);
+  const inventory = useGameStore((state) => state.inventory);
+  const unlockedLocations = useGameStore((state) => state.unlockedLocations);
+  const balance = useGameStore((state) => state.balance);
+
+  const context = { balance, inventory, unlockedLocations, records, stats };
+  const unlockedCount = ACHIEVEMENTS.filter((item) => achievements[item.id]).length;
+
+  return (
+    <Modal
+      title="Достижения"
+      subtitle={`Открыто ${unlockedCount} из ${ACHIEVEMENTS.length}`}
+      onClose={onClose}
+    >
+      <div className="space-y-2">
+        {ACHIEVEMENTS.map((achievement) => {
+          const unlocked = achievements[achievement.id];
+          const done = Boolean(unlocked) || achievement.condition(context);
+          return (
+            <div
+              key={achievement.id}
+              className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 ${
+                done ? 'border-amber-300/40 bg-amber-400/10' : 'border-white/5 bg-white/[0.03]'
+              }`}
+            >
+              <span
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xl ${
+                  done ? 'bg-amber-400/20' : 'bg-white/5 opacity-50'
+                }`}
+              >
+                {achievement.icon}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p
+                  className={`truncate text-sm font-semibold ${
+                    done ? 'text-white' : 'text-white/70'
+                  }`}
+                >
+                  {achievement.name}
+                </p>
+                <p className="text-xs text-white/45">{achievement.description}</p>
+              </div>
+              <div className="shrink-0 text-right">
+                <p className="text-[10px] uppercase tracking-wider text-white/35">Награда</p>
+                <p className="text-sm font-bold tabular-nums text-amber-300">
+                  {achievement.reward} 🪙
+                </p>
+                {unlocked ? (
+                  <p className="text-[10px] font-semibold text-emerald-300">Получено</p>
+                ) : done ? (
+                  <p className="text-[10px] font-semibold text-amber-200">Готово</p>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
 export default function HUD() {
   const balance = useGameStore((state) => state.balance);
   const keepnet = useGameStore((state) => state.keepnet);
@@ -713,9 +901,22 @@ export default function HUD() {
   const soundEnabled = useGameStore((state) => state.soundEnabled);
   const dismissCatch = useGameStore((state) => state.dismissCatch);
   const toggleSound = useGameStore((state) => state.toggleSound);
+  const achievements = useGameStore((state) => state.achievements);
+  const lastAchievement = useGameStore((state) => state.lastAchievement);
+  const dismissAchievement = useGameStore((state) => state.dismissAchievement);
 
   const [modal, setModal] = useState<ModalKind>(null);
   const [saleNotice, setSaleNotice] = useState<string | null>(null);
+
+  const unlockedCount = ACHIEVEMENTS.filter((item) => achievements[item.id]).length;
+  const rank =
+    unlockedCount >= ACHIEVEMENTS.length
+      ? 'Мастер'
+      : unlockedCount >= 10
+        ? 'Профи'
+        : unlockedCount >= 4
+          ? 'Любитель'
+          : 'Новичок';
 
   const equippedBait = BAITS_BY_ID[equipment.baitId];
   const equippedStock = baitStock[equipment.baitId] ?? 0;
@@ -736,18 +937,36 @@ export default function HUD() {
     return () => window.clearTimeout(timer);
   }, [saleNotice]);
 
+  useEffect(() => {
+    if (!lastAchievement) {
+      return;
+    }
+    const timer = window.setTimeout(() => dismissAchievement(), 6000);
+    return () => window.clearTimeout(timer);
+  }, [lastAchievement, dismissAchievement]);
+
+  useEffect(() => {
+    // Подтягиваем ачивки, выполненные ещё до появления этой системы (старые сейвы).
+    useGameStore.getState().checkAchievements();
+  }, []);
+
   const chipClass =
     'inline-flex items-center gap-1 rounded-full border border-white/10 bg-slate-950/45 px-3 py-1 text-[11px] font-medium text-white/70 backdrop-blur-md';
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 select-none">
       <div className="flex items-start justify-between gap-2 p-3 md:p-4">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-white/15 bg-slate-950/55 px-4 py-2 text-white shadow-lg backdrop-blur-md">
-          <Coins className="h-5 w-5 text-amber-300" />
-          <span className="text-base font-bold tabular-nums md:text-lg">
-            {balance.toLocaleString('ru-RU')}
+        <div className="pointer-events-auto flex flex-col items-start gap-1.5">
+          <div className="flex items-center gap-2 rounded-2xl border border-white/15 bg-slate-950/55 px-4 py-2 text-white shadow-lg backdrop-blur-md">
+            <Coins className="h-5 w-5 text-amber-300" />
+            <span className="text-base font-bold tabular-nums md:text-lg">
+              {balance.toLocaleString('ru-RU')}
+            </span>
+            <span className="text-[11px] font-medium text-white/50">монет</span>
+          </div>
+          <span className="inline-flex w-fit items-center gap-1 rounded-full border border-amber-300/30 bg-amber-400/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-200">
+            <Trophy className="h-3 w-3" /> {rank}
           </span>
-          <span className="text-[11px] font-medium text-white/50">монет</span>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-white/15 bg-slate-950/55 p-1 shadow-lg backdrop-blur-md">
@@ -777,6 +996,15 @@ export default function HUD() {
             }}
           />
           <ToolbarButton
+            icon={Medal}
+            label="Достижения"
+            badge={unlockedCount}
+            onClick={() => {
+              playSfx('ui');
+              setModal('achievements');
+            }}
+          />
+          <ToolbarButton
             icon={soundEnabled ? Volume2 : VolumeX}
             label={soundEnabled ? 'Звук' : 'Без звука'}
             onClick={() => {
@@ -787,9 +1015,11 @@ export default function HUD() {
         </div>
       </div>
 
-      <div className="absolute bottom-3 left-3 hidden items-center gap-1.5 sm:flex">
+      <div className="absolute bottom-3 left-3 flex items-center gap-1.5">
         <span className={chipClass}>{RODS_BY_ID[equipment.rodId].name}</span>
-        <span className={chipClass}>{LINES_BY_ID[equipment.lineId].name}</span>
+        <span className={`${chipClass} hidden md:inline-flex`}>{LINES_BY_ID[equipment.lineId].name}</span>
+        <span className={`${chipClass} hidden md:inline-flex`}>{REELS_BY_ID[equipment.reelId].name}</span>
+        <span className={`${chipClass} hidden md:inline-flex`}>{HOOKS_BY_ID[equipment.hookId].name}</span>
         <span
           className={`${chipClass} ${
             equippedStock === 0 ? 'border-red-400/40 bg-red-950/50 text-red-200' : ''
@@ -808,6 +1038,29 @@ export default function HUD() {
       {saleNotice ? (
         <div className="animate-pop-in pointer-events-none absolute left-1/2 top-20 z-20 -translate-x-1/2 rounded-xl border border-emerald-300/40 bg-emerald-500/20 px-4 py-2 text-sm font-medium text-emerald-100 shadow-lg backdrop-blur-md">
           {saleNotice}
+        </div>
+      ) : null}
+
+      {lastAchievement ? (
+        <div className="animate-pop-in pointer-events-auto absolute left-1/2 top-20 z-20 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-amber-300/40 bg-slate-950/90 px-4 py-3 text-white shadow-2xl backdrop-blur-md">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/20 text-2xl">
+            {lastAchievement.icon}
+          </span>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">
+              Достижение получено
+            </p>
+            <p className="text-sm font-bold">{lastAchievement.name}</p>
+            <p className="text-[11px] text-emerald-300">+{lastAchievement.reward} монет</p>
+          </div>
+          <button
+            type="button"
+            onClick={dismissAchievement}
+            className="ml-1 rounded-lg p-1.5 text-white/50 transition hover:bg-white/10 hover:text-white"
+            aria-label="Закрыть"
+          >
+            <X size={16} />
+          </button>
         </div>
       ) : null}
 
@@ -864,6 +1117,7 @@ export default function HUD() {
       {modal === 'keepnet' ? (
         <KeepnetModal onClose={() => setModal(null)} onSold={setSaleNotice} />
       ) : null}
+      {modal === 'achievements' ? <AchievementsModal onClose={() => setModal(null)} /> : null}
     </div>
   );
 }

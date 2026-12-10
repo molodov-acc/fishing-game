@@ -9,10 +9,12 @@ export type SfxName =
   | 'snap'
   | 'catch'
   | 'coins'
-  | 'ui';
+  | 'ui'
+  | 'run'
+  | 'creak';
 
 /** Если файлы существуют — используются вместо синтеза. */
-const FILE_PATHS: Record<SfxName, string> = {
+const FILE_PATHS: Partial<Record<SfxName, string>> = {
   cast: '/assets/audio/cast.mp3',
   splash: '/assets/audio/splash.mp3',
   bite: '/assets/audio/bite.mp3',
@@ -75,6 +77,8 @@ export function audioOutput(): { ctx: AudioContext; master: GainNode } | null {
   return ctx && master ? { ctx, master } : null;
 }
 
+let lastCreakAt = 0;
+
 export function playSfx(name: SfxName) {
   if (!useGameStore.getState().soundEnabled) {
     return;
@@ -82,6 +86,13 @@ export function playSfx(name: SfxName) {
   const ctx = ensureAudio();
   if (!ctx || !master) {
     return;
+  }
+
+  if (name === 'creak') {
+    if (ctx.currentTime - lastCreakAt < 0.4) {
+      return;
+    }
+    lastCreakAt = ctx.currentTime;
   }
 
   const buffer = buffers.get(name);
@@ -204,6 +215,14 @@ const synth: Record<SfxName, Synth> = {
   },
   ui: (ctx, out) => {
     blip(ctx, out, { freq: 520, to: 700, duration: 0.05, type: 'triangle', gain: 0.045 });
+  },
+  run: (ctx, out) => {
+    blip(ctx, out, { freq: 300, to: 900, duration: 0.16, type: 'sawtooth', gain: 0.06 });
+    blip(ctx, out, { freq: 450, to: 1200, duration: 0.12, type: 'triangle', gain: 0.05, delay: 0.05 });
+  },
+  creak: (ctx, out) => {
+    burst(ctx, out, { duration: 0.12, gain: 0.06, frequency: 1800, type: 'bandpass' });
+    blip(ctx, out, { freq: 1100, to: 700, duration: 0.1, type: 'sawtooth', gain: 0.04 });
   },
 };
 

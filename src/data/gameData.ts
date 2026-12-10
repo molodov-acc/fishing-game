@@ -3,8 +3,12 @@ import type {
   BaitId,
   Fish,
   FishId,
+  Hook,
+  HookId,
   Line,
   LineId,
+  Reel,
+  ReelId,
   Rod,
   RodId,
 } from '../types/game';
@@ -21,6 +25,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['bread', 'worm'],
     resistance: 0.7,
     color: '#d9a441',
+    activeTime: ['morning', 'day'],
     description: 'Золотистый житель пруда, любит хлеб и тихую воду.',
   },
   plotva: {
@@ -34,6 +39,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['bread', 'worm'],
     resistance: 0.8,
     color: '#9fb3b8',
+    activeTime: ['morning', 'day'],
     description: 'Серебристая стайная рыбка, берёт осторожно.',
   },
   okun: {
@@ -47,6 +53,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['worm', 'spinner'],
     resistance: 1,
     color: '#7d9c56',
+    activeTime: ['day', 'evening'],
     description: 'Полосатый боец, обожает червя и не сдаётся без борьбы.',
   },
   shchuka: {
@@ -60,6 +67,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['spinner'],
     resistance: 1.7,
     color: '#5f7d4a',
+    activeTime: ['evening', 'night'],
     description: 'Хищница лесного озера. Выходит на блесну и мощно сопротивляется.',
   },
   karp: {
@@ -73,6 +81,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['bread', 'worm'],
     resistance: 1.9,
     color: '#b5793a',
+    activeTime: ['evening', 'night'],
     description: 'Тяжеловес глубины. Вываживать его — настоящее испытание.',
   },
   lesh: {
@@ -86,6 +95,7 @@ export const FISH_BY_ID: Record<FishId, Fish> = {
     baits: ['worm', 'bread'],
     resistance: 1.3,
     color: '#8c9aa8',
+    activeTime: ['morning', 'evening'],
     description: 'Широкий и упрямый. Хорошо идёт на червя в лесном озере.',
   },
 };
@@ -127,6 +137,7 @@ export const LINES_BY_ID: Record<LineId, Line> = {
     name: 'Леска 2 lb',
     price: 0,
     strength: 35,
+    stretch: 1.3,
     description: 'Тонкая и деликатная, для мелкой рыбы.',
   },
   line4lb: {
@@ -134,6 +145,7 @@ export const LINES_BY_ID: Record<LineId, Line> = {
     name: 'Леска 4 lb',
     price: 120,
     strength: 60,
+    stretch: 1.15,
     description: 'Универсальный баланс прочности и чувствительности.',
   },
   line6lb: {
@@ -141,11 +153,76 @@ export const LINES_BY_ID: Record<LineId, Line> = {
     name: 'Леска 6 lb',
     price: 320,
     strength: 95,
+    stretch: 1.0,
     description: 'Прочная плетёнка для вываживания трофеев.',
   },
 };
 
 export const LINES: Line[] = Object.values(LINES_BY_ID);
+
+export const REELS_BY_ID: Record<ReelId, Reel> = {
+  reelBasic: {
+    id: 'reelBasic',
+    name: 'Инерционная',
+    price: 0,
+    ratio: 1.0,
+    drag: 1.0,
+    emoji: '⚙️',
+    description: 'Простая катушка: стабильная, без излишеств.',
+  },
+  reelFast: {
+    id: 'reelFast',
+    name: 'Скоростная',
+    price: 220,
+    ratio: 1.2,
+    drag: 0.95,
+    emoji: '⚙️',
+    description: 'Скорость ×1.2 · фрикцион мягче на 5%.',
+  },
+  reelDrag: {
+    id: 'reelDrag',
+    name: 'С фрикционом',
+    price: 520,
+    ratio: 1.3,
+    drag: 0.82,
+    emoji: '⚙️',
+    description: 'Скорость ×1.3 · плавно гасит рывки.',
+  },
+};
+
+export const REELS: Reel[] = Object.values(REELS_BY_ID);
+
+export const HOOKS_BY_ID: Record<HookId, Hook> = {
+  hookStandard: {
+    id: 'hookStandard',
+    name: 'Крючок №8',
+    price: 0,
+    grip: 1.0,
+    perfectBonus: 0.0,
+    emoji: '🪝',
+    description: 'Надёжная классика для любой рыбы.',
+  },
+  hookWide: {
+    id: 'hookWide',
+    name: 'Широкий поддев',
+    price: 120,
+    grip: 1.2,
+    perfectBonus: 0.05,
+    emoji: '🪝',
+    description: 'Удержание ×1.2 · окно подсечки 35%.',
+  },
+  hookForged: {
+    id: 'hookForged',
+    name: 'Кованый',
+    price: 300,
+    grip: 1.45,
+    perfectBonus: 0.1,
+    emoji: '🪝',
+    description: 'Удержание ×1.45 · окно подсечки 40%.',
+  },
+};
+
+export const HOOKS: Hook[] = Object.values(HOOKS_BY_ID);
 
 export const BAITS_BY_ID: Record<BaitId, Bait> = {
   bread: {
