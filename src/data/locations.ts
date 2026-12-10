@@ -1,6 +1,6 @@
 import locationsJson from './locations.json';
 import { LOCATION_IMAGES } from './assets';
-import type { FishId, Location, LocationId, LocationPalette } from '../types/game';
+import type { FishId, Location, LocationId, LocationPalette, BlockedArea } from '../types/game';
 
 /**
  * Конфиг локаций лежит в `src/data/locations.json`.
@@ -18,6 +18,10 @@ import type { FishId, Location, LocationId, LocationPalette } from '../types/gam
  *   "horizonRatio": number,   // 0..1 — доля высоты, где начинается вода
  *   "shoreRatio": number,     // 0..1 — доля высоты, где начинается берег
  *   "effects": "light" | "none", // живые эффекты воды поверх фона
+ *   "music": string,          // необязательно: путь к фоновой музыке (/assets/audio/music/...);
+ *                             // если файла нет — играет процедурная тема локации
+ *   "blockedAreas": number[][][], // необязательно: полигоны запрета заброса
+ *                             // ([[ [u,v], ... ]]) в координатах фоновой картинки 0..1
  *   "palette": {              // процедурная палитра (используется, если нет картинки)
  *     "skyTop": string,
  *     "skyBottom": string,
@@ -44,6 +48,8 @@ interface RawLocation {
   horizonRatio?: number;
   shoreRatio?: number;
   effects?: 'light' | 'none';
+  blockedAreas?: number[][][];
+  music?: string;
   palette: LocationPalette;
 }
 
@@ -60,12 +66,14 @@ export const LOCATIONS: Location[] = rawLocations.map((item) => {
     description: item.description,
     fishPool: item.fishPool as FishId[],
     palette: item.palette,
+    music: item.music,
     visual: {
       background: background || undefined,
       foreground: item.foreground ?? undefined,
       horizonRatio: item.horizonRatio,
       shoreRatio: item.shoreRatio,
       effects: item.effects,
+      blockedAreas: item.blockedAreas as BlockedArea[] | undefined,
     },
   };
 });

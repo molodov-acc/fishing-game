@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { drawImageCover, getImage, preloadImages } from '../assets/imageCache';
+import { startLocationMusic, stopLocationMusic } from '../audio/music';
 import { playSfx } from '../audio/sfx';
-import { BOBBER_IMAGE, FISH_IMAGES, ROD_IMAGES, ROD_SPRITE_ANCHORS } from '../data/assets';
+import {
+  BOBBER_ANCHOR,
+  BOBBER_HEIGHT,
+  BOBBER_IMAGE,
+  BOBBER_TOP_OFFSET,
+  FISH_IMAGES,
+  ROD_IMAGES,
+  ROD_SPRITE_ANCHORS,
+} from '../data/assets';
 import type { RodSpriteAnchors } from '../data/assets';
 import {
   BAITS_BY_ID,
@@ -11,12 +20,20 @@ import {
 } from '../data/gameData';
 import { LOCATIONS_BY_ID } from '../data/locations';
 import { useGameStore } from '../store/useGameStore';
-import type { CaughtFish, Fish, FloatState, Location, LocationId } from '../types/game';
+import type { BaitId, CaughtFish, Fish, FloatState, Location, LocationId } from '../types/game';
 
 const HORIZON_RATIO = 0.46;
 const SHORE_RATIO = 0.88;
 const CAST_DURATION = 0.55;
 const CAUGHT_DURATION = 1.7;
+/** Сколько секунд держится баннер «Клюнуло!» после поклёвки на блесну. */
+const BITE_BANNER_DURATION = 1.8;
+
+/** Скорость подмотки блесны: 1 — полностью вымотана (≈4 с удержания). */
+const SPIN_RETRIEVE_SPEED = 0.26;
+/** Пауза между попытками поклёвки на блесну, секунды. */
+const SPIN_BITE_MIN = 1.2;
+const SPIN_BITE_MAX = 2.4;
 
 /** Рукоять удочки за правым нижним краем экрана. */
 const ROD_BASE_X = 1.06;
@@ -83,6 +100,12 @@ interface Scene {
   waitLeft: number;
   biteLeft: number;
   biteWindow: number;
+  /** Наживка, с которой сделан текущий заброс (блесна меняет механику). */
+  baitId: BaitId | null;
+  /** Прогресс подмотки блесны, 0..1. */
+  spinProgress: number;
+  /** Таймер до следующей попытки поклёвки на блесну. */
+  spinBiteTimer: number;
   pending: { fish: Fish; weight: number } | null;
   hook: HookedFish | null;
   holdPoint: Vec;
@@ -94,6 +117,8 @@ interface Scene {
   splashTimer: number;
   reelTick: number;
   toast: Toast | null;
+  /** Крупный баннер «Клюнуло!» после поклёвки на блесну — визуал как у «Подсекай!». */
+  biteFlash: { name: string; until: number } | null;
 }
 
 interface UiState {
@@ -102,6 +127,8 @@ interface UiState {
   progress: number;
   holding: boolean;
   toast: { text: string; kind: 'good' | 'warn' } | null;
+  /** Имя рыбы для баннера «Клюнуло!» на блесну. */
+  bite: string | null;
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
@@ -170,6 +197,9 @@ function createScene(): Scene {
     waitLeft: 0,
     biteLeft: 0,
     biteWindow: 0,
+    baitId: null,
+    spinProgress: 0,
+    spinBiteTimer: 0,
     pending: null,
     hook: null,
     holdPoint: { x: 0, y: 0 },
@@ -181,6 +211,7 @@ function createScene(): Scene {
     splashTimer: 0,
     reelTick: 0,
     toast: null,
+    biteFlash: null,
   };
 }
 
@@ -198,6 +229,10 @@ function resetFloat(scene: Scene) {
   scene.caught = null;
   scene.caughtTimer = 0;
   scene.holding = false;
+  scene.baitId = null;
+  scene.spinProgress = 0;
+  scene.spinBiteTimer = 0;
+  scene.biteFlash = null;
 }
 
 function showToast(scene: Scene, text: string, kind: 'good' | 'warn', duration = 2.6) {
@@ -266,6 +301,9 @@ function updateRod(scene: Scene, dt: number) {
   } else if (scene.phase === 'biting') {
     targetBend = 0.14;
     pullTarget = scene.float;
+  } else if (scene.phase === 'spinning') {
+    targetBend = 0.04 + scene.spinProgress * 0.05;
+    pullTarget = bobberPosition(scene);
   } else if (scene.phase === 'waiting' || scene.phase === 'casting') {
     targetBend = 0.03;
     pullTarget = scene.float;
@@ -306,25 +344,31 @@ function updateRod(scene: Scene, dt: number) {
   scene.rodCtrl = ctrl;
 }
 
-function hookFish(scene: Scene) {
-  if (scene.phase !== 'biting' || !scene.pending) {
-    return;
-  }
+/** Начинает вываживание: общий путь для поплавка (подсечка) и блесны (авто-подсечка). */
+function beginFight(scene: Scene, pending: { fish: Fish; weight: number }, position: Vec) {
   scene.hook = {
-    fish: scene.pending.fish,
-    weight: scene.pending.weight,
-    resistance: scene.pending.fish.resistance,
+    fish: pending.fish,
+    weight: pending.weight,
+    resistance: pending.fish.resistance,
     tension: 24,
     progress: 0.32,
     seed: Math.random() * 10,
   };
-  scene.holdPoint = { ...scene.float };
+  scene.holdPoint = { ...position };
   scene.pending = null;
   scene.phase = 'reeling';
   scene.holding = true;
   scene.reelTick = 0;
+  spawnRipple(scene, position, 72, 0.8);
+}
+
+function hookFish(scene: Scene) {
+  if (scene.phase !== 'biting' || !scene.pending) {
+    return;
+  }
+  const pending = scene.pending;
+  beginFight(scene, pending, scene.float);
   playSfx('hook');
-  spawnRipple(scene, scene.float, 72, 0.8);
 }
 
 function landFish(scene: Scene, hook: HookedFish) {
@@ -348,14 +392,41 @@ function landFish(scene: Scene, hook: HookedFish) {
   scene.caughtTimer = CAUGHT_DURATION;
   scene.phase = 'caught';
   scene.toast = null;
+  scene.biteFlash = null;
   spawnRipple(scene, scene.float, 90, 1.1);
 }
 
+function isSpinnerCast(scene: Scene): boolean {
+  return scene.baitId === 'spinner';
+}
+
+/**
+ * Точка на воде перед рыбаком: к ней подтягиваются и рыба при вываживании,
+ * и блесна при подмотке.
+ */
+function nearShorePoint(scene: Scene): Vec {
+  return { x: scene.dims.w * 0.72, y: scene.dims.h * 0.8 };
+}
+
+/**
+ * Куда подтягивается блесна при подмотке: к берегу перед рыбаком, как при
+ * вываживании, — тогда леска идёт от точки заброса к удилищу, а не вверх.
+ */
+function retrieveTarget(scene: Scene): Vec {
+  const near = nearShorePoint(scene);
+  return {
+    x: clamp(near.x, scene.dims.w * 0.06, scene.dims.w * 0.94),
+    y: clamp(near.y, scene.horizon + 26, scene.shoreTop - 26),
+  };
+}
+
 function bobberPosition(scene: Scene): Vec {
+  if (scene.phase === 'spinning') {
+    return lerpVec(scene.float, retrieveTarget(scene), easeOutCubic(clamp(scene.spinProgress, 0, 1)));
+  }
   if (scene.phase === 'reeling' && scene.hook) {
     const pull = easeOutCubic(Math.min(scene.hook.progress, 1)) * 0.62;
-    const near = { x: scene.dims.w * 0.72, y: scene.dims.h * 0.8 };
-    return lerpVec(scene.holdPoint, near, pull);
+    return lerpVec(scene.holdPoint, nearShorePoint(scene), pull);
   }
   return scene.float;
 }
@@ -393,6 +464,10 @@ function update(scene: Scene, dt: number) {
     scene.toast = null;
   }
 
+  if (scene.biteFlash && scene.time >= scene.biteFlash.until) {
+    scene.biteFlash = null;
+  }
+
   switch (scene.phase) {
     case 'idle':
       break;
@@ -404,11 +479,64 @@ function update(scene: Scene, dt: number) {
       scene.float = { x: base.x, y: base.y - Math.sin(Math.PI * progress) * 110 };
       if (progress >= 1) {
         scene.float = { ...scene.castTarget };
-        scene.phase = 'waiting';
-        scene.waitLeft = randomBetween(3, 8);
         scene.splashTimer = 1.2;
         playSfx('splash');
         spawnRipple(scene, scene.float, 60, 0.9);
+        if (isSpinnerCast(scene)) {
+          // Спиннинг: поплавка нет, игрок сразу подматывает блесну.
+          scene.phase = 'spinning';
+          scene.spinProgress = 0;
+          scene.spinBiteTimer = randomBetween(SPIN_BITE_MIN, SPIN_BITE_MAX);
+          showToast(scene, 'Блесна в воде — удерживайте ЛКМ или пробел, чтобы подматывать.', 'good', 2.6);
+        } else {
+          scene.phase = 'waiting';
+          scene.waitLeft = randomBetween(3, 8);
+        }
+      }
+      break;
+    }
+
+    case 'spinning': {
+      const bait = BAITS_BY_ID[scene.baitId ?? 'spinner'];
+      if (scene.holding) {
+        scene.reelTick -= dt;
+        if (scene.reelTick <= 0) {
+          playSfx('reelTick');
+          scene.reelTick = 0.13;
+        }
+        scene.spinProgress = Math.min(1, scene.spinProgress + dt * SPIN_RETRIEVE_SPEED);
+        scene.splashTimer -= dt;
+        if (scene.splashTimer <= 0) {
+          spawnRipple(scene, bobberPosition(scene), randomBetween(14, 26), 0.5);
+          scene.splashTimer = 0.22;
+        }
+
+        // Поклёвка на блесну случайна: рыба может взять приманку в любой момент подмотки.
+        scene.spinBiteTimer -= dt;
+        if (scene.spinBiteTimer <= 0) {
+          const pending = pickFish();
+          const biteChance = clamp(0.3 + bait.biteBonus * 0.5, 0.22, 0.9);
+          if (pending && Math.random() < biteChance) {
+            playSfx('bite');
+            beginFight(scene, pending, bobberPosition(scene));
+            playSfx('hook');
+            // Как на поплавок: крупный баннер по центру вместо мелкого тоста.
+            scene.biteFlash = {
+              name: pending.fish.name.toLowerCase(),
+              until: scene.time + BITE_BANNER_DURATION,
+            };
+          } else {
+            scene.spinBiteTimer = randomBetween(SPIN_BITE_MIN, SPIN_BITE_MAX);
+          }
+        }
+      } else {
+        scene.reelTick = 0;
+        scene.splashTimer = 0;
+      }
+
+      if (scene.phase === 'spinning' && scene.spinProgress >= 1) {
+        resetFloat(scene);
+        showToast(scene, 'Блесна вернулась пустой — рыба не позарилась. Попробуйте ещё раз.', 'warn', 3);
       }
       break;
     }
@@ -551,7 +679,11 @@ function drawScene(ctx: CanvasRenderingContext2D, scene: Scene) {
   drawRod(ctx, scene);
   drawLine(ctx, scene);
   drawUnderwaterFish(ctx, scene);
-  drawFloat(ctx, scene);
+  if (isSpinnerCast(scene)) {
+    drawSpinnerLure(ctx, scene);
+  } else {
+    drawFloat(ctx, scene);
+  }
   drawCaughtFish(ctx, scene);
   drawRipples(ctx, scene);
 
@@ -1004,16 +1136,20 @@ function drawLine(ctx: CanvasRenderingContext2D, scene: Scene) {
   }
   const start = scene.rodTip;
   const end = bobberPosition(scene);
-  const distance = Math.hypot(end.x - start.x, end.y - start.y);
+  // У поплавка леска стыкуется с кончиком антенны, у блесны — уходит в воду.
+  const lineEnd = isSpinnerCast(scene)
+    ? { x: end.x, y: end.y + 1 }
+    : { x: end.x, y: end.y - BOBBER_TOP_OFFSET };
+  const distance = Math.hypot(lineEnd.x - start.x, lineEnd.y - start.y);
   let sag = Math.min(72, 16 + distance * 0.1);
-  if (scene.phase === 'reeling') {
+  if (scene.phase === 'reeling' || scene.phase === 'spinning') {
     sag *= scene.holding ? 0.22 : 0.5;
   }
   if (scene.phase === 'casting') {
     sag = 6;
   }
-  const midX = (start.x + end.x) / 2;
-  const midY = (start.y + end.y) / 2 + sag;
+  const midX = (start.x + lineEnd.x) / 2;
+  const midY = (start.y + lineEnd.y) / 2 + sag;
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -1021,14 +1157,14 @@ function drawLine(ctx: CanvasRenderingContext2D, scene: Scene) {
   ctx.lineWidth = 2.6;
   ctx.beginPath();
   ctx.moveTo(start.x + 1, start.y + 2);
-  ctx.quadraticCurveTo(midX, midY + 2, end.x, end.y - 5);
+  ctx.quadraticCurveTo(midX, midY + 2, lineEnd.x, lineEnd.y);
   ctx.stroke();
 
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
   ctx.lineWidth = 1.25;
   ctx.beginPath();
   ctx.moveTo(start.x, start.y);
-  ctx.quadraticCurveTo(midX, midY, end.x, end.y - 7);
+  ctx.quadraticCurveTo(midX, midY, lineEnd.x, lineEnd.y);
   ctx.stroke();
   ctx.restore();
 }
@@ -1114,12 +1250,57 @@ function drawUnderwaterFish(ctx: CanvasRenderingContext2D, scene: Scene) {
   const distance = 20 + (1 - scene.hook.progress) * 78;
   const fishX = bobber.x + (dirX / length) * distance;
   const fishY = Math.max(scene.horizon + 18, bobber.y + (dirY / length) * distance);
-  const angle = Math.atan2(dirY, dirX);
 
   ctx.save();
   ctx.globalAlpha = 0.42;
-  drawFishSprite(ctx, scene.hook.fish, fishX, fishY, angle, 1.05, scene.time * 9);
+  // Спрайт не поворачиваем по направлению лески — иначе рыба встаёт вверх ногами.
+  drawFishSprite(ctx, scene.hook.fish, fishX, fishY, -0.12, 1.05, scene.time * 9);
   ctx.restore();
+}
+
+/**
+ * Блесна вместо поплавка: у спиннинга видна только точка входа лески в воду
+ * и маленький серебристый лепесток, который дрожит при подмотке.
+ */
+function drawSpinnerLure(ctx: CanvasRenderingContext2D, scene: Scene) {
+  if (scene.phase === 'idle') {
+    return;
+  }
+  const base = bobberPosition(scene);
+  const moving = scene.phase === 'spinning' && scene.holding;
+  const wobble = moving ? Math.sin(scene.time * 18) : Math.sin(scene.time * 3.2);
+  const x = base.x + (moving ? Math.sin(scene.time * 11) * 2.2 : 0);
+  const y = base.y + (moving ? Math.cos(scene.time * 13) * 1.2 : Math.sin(scene.time * 2.4) * 0.8);
+
+  ctx.save();
+  // Точка входа лески в воду.
+  ctx.fillStyle = 'rgba(10, 40, 50, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(x, y, 2.6, 1.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Лепесток блесны с бликом.
+  ctx.translate(x, y - 1);
+  ctx.rotate(wobble * 0.5);
+  ctx.fillStyle = 'rgba(226, 236, 242, 0.9)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 3.4, 1.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  ctx.beginPath();
+  ctx.ellipse(-0.8, -0.5, 1.1, 0.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  if (moving) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(240, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(x - 6, y + 2, 10, 3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function drawFloat(ctx: CanvasRenderingContext2D, scene: Scene) {
@@ -1153,9 +1334,23 @@ function drawFloat(ctx: CanvasRenderingContext2D, scene: Scene) {
 
   const bobberImage = getImage(BOBBER_IMAGE);
   if (bobberImage) {
-    const height = 30;
-    const width = ((bobberImage.naturalWidth || bobberImage.width) / (bobberImage.naturalHeight || bobberImage.height)) * height;
-    ctx.drawImage(bobberImage, x - width / 2, y - height / 2, width, height);
+    const height = BOBBER_HEIGHT;
+    const width =
+      ((bobberImage.naturalWidth || bobberImage.width) /
+        (bobberImage.naturalHeight || bobberImage.height)) *
+      height;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(sway * 0.03);
+    // Якорь — ватерлиния: поплавок сидит на воде, антенна торчит над ней.
+    ctx.drawImage(
+      bobberImage,
+      -BOBBER_ANCHOR.x * width,
+      -BOBBER_ANCHOR.y * height,
+      width,
+      height,
+    );
+    ctx.restore();
   } else {
     ctx.strokeStyle = '#ff4d3d';
     ctx.lineWidth = 2;
@@ -1219,6 +1414,57 @@ function drawCaughtFish(ctx: CanvasRenderingContext2D, scene: Scene) {
   ctx.restore();
 }
 
+/** Переводит точку канваса в координаты фоновой картинки с учётом cover-масштаба. */
+function screenToImageUv(scene: Scene, point: Vec): Vec | null {
+  const location = LOCATIONS_BY_ID[scene.locationId];
+  const image = location.visual.background ? getImage(location.visual.background) : null;
+  if (!image) {
+    return null;
+  }
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  if (!imageWidth || !imageHeight) {
+    return null;
+  }
+  const scale = Math.max(scene.dims.w / imageWidth, scene.dims.h / imageHeight);
+  const drawWidth = imageWidth * scale;
+  const drawHeight = imageHeight * scale;
+  const offsetX = (scene.dims.w - drawWidth) / 2;
+  const offsetY = (scene.dims.h - drawHeight) / 2;
+  return { x: (point.x - offsetX) / drawWidth, y: (point.y - offsetY) / drawHeight };
+}
+
+/** Классический ray-casting: лежит ли точка внутри полигона. */
+function pointInPolygon(point: Vec, polygon: Array<[number, number]>): boolean {
+  let inside = false;
+  for (
+    let index = 0, previous = polygon.length - 1;
+    index < polygon.length;
+    previous = index, index += 1
+  ) {
+    const [xi, yi] = polygon[index];
+    const [xj, yj] = polygon[previous];
+    const crosses = yi > point.y !== yj > point.y;
+    if (crosses && point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Запрещён ли заброс в точку (лодка и другие зоны из конфига локации). */
+function isCastBlocked(scene: Scene, point: Vec): boolean {
+  const areas = LOCATIONS_BY_ID[scene.locationId].visual.blockedAreas;
+  if (!areas || areas.length === 0) {
+    return false;
+  }
+  const uv = screenToImageUv(scene, point);
+  if (!uv) {
+    return false;
+  }
+  return areas.some((polygon) => pointInPolygon(uv, polygon));
+}
+
 export default function FishingCanvas() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [ui, setUi] = useState<UiState>({
@@ -1227,7 +1473,9 @@ export default function FishingCanvas() {
     progress: 0,
     holding: false,
     toast: null,
+    bite: null,
   });
+  const equippedBaitId = useGameStore((state) => state.equipment.baitId);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1266,9 +1514,12 @@ export default function FishingCanvas() {
 
     const emitUi = () => {
       const toast = scene.toast;
+      const bite = scene.biteFlash?.name ?? null;
       const tension = Math.round(scene.hook?.tension ?? 0);
-      const progress = Math.round((scene.hook?.progress ?? 0) * 100);
-      const key = `${scene.phase}|${scene.holding}|${tension}|${progress}|${toast?.text ?? ''}|${toast?.kind ?? ''}`;
+      const progress = Math.round(
+        (scene.phase === 'spinning' ? scene.spinProgress : scene.hook?.progress ?? 0) * 100,
+      );
+      const key = `${scene.phase}|${scene.holding}|${tension}|${progress}|${toast?.text ?? ''}|${toast?.kind ?? ''}|${bite ?? ''}`;
       if (key === lastKey) {
         return;
       }
@@ -1279,6 +1530,7 @@ export default function FishingCanvas() {
         progress,
         holding: scene.holding,
         toast: toast ? { text: toast.text, kind: toast.kind } : null,
+        bite,
       });
     };
 
@@ -1288,7 +1540,7 @@ export default function FishingCanvas() {
       update(scene, dt);
       drawScene(context, scene);
 
-      const phaseKey = `${scene.phase}|${scene.holding}|${scene.toast?.text ?? ''}|${scene.toast?.kind ?? ''}`;
+      const phaseKey = `${scene.phase}|${scene.holding}|${scene.toast?.text ?? ''}|${scene.toast?.kind ?? ''}|${scene.biteFlash?.name ?? ''}`;
       if (phaseKey !== lastPhaseKey) {
         lastPhaseKey = phaseKey;
         lastEmit = scene.time;
@@ -1309,7 +1561,7 @@ export default function FishingCanvas() {
         hookFish(scene);
         return;
       }
-      if (scene.phase === 'reeling') {
+      if (scene.phase === 'reeling' || scene.phase === 'spinning') {
         scene.holding = true;
         return;
       }
@@ -1327,6 +1579,17 @@ export default function FishingCanvas() {
 
       const store = useGameStore.getState();
       const bait = BAITS_BY_ID[store.equipment.baitId];
+      const target = {
+        x: clamp(x, 50, scene.dims.w - 50),
+        y: clamp(y, waterTop + 26, scene.shoreTop - 30),
+      };
+
+      // В лодку забрасывать нельзя — и наживку на такой клик не тратим.
+      if (isCastBlocked(scene, target)) {
+        showToast(scene, 'Там лодка — забросьте в воду рядом.', 'warn', 2.6);
+        return;
+      }
+
       if (bait.reusable) {
         if ((store.baitStock[bait.id] ?? 0) <= 0) {
           showToast(
@@ -1348,10 +1611,7 @@ export default function FishingCanvas() {
       }
       playSfx('cast');
 
-      const target = {
-        x: clamp(x, 50, scene.dims.w - 50),
-        y: clamp(y, waterTop + 26, scene.shoreTop - 30),
-      };
+      scene.baitId = bait.id;
       scene.castFrom = { ...scene.rodTip };
       scene.castTarget = target;
       scene.float = { ...scene.rodTip };
@@ -1381,7 +1641,7 @@ export default function FishingCanvas() {
       }
       if (scene.phase === 'biting') {
         hookFish(scene);
-      } else if (scene.phase === 'reeling') {
+      } else if (scene.phase === 'reeling' || scene.phase === 'spinning') {
         scene.holding = true;
       }
     };
@@ -1401,6 +1661,7 @@ export default function FishingCanvas() {
         location.visual.foreground,
       ]),
     ]);
+    startLocationMusic(useGameStore.getState().currentLocation);
     resize();
     window.addEventListener('resize', resize);
     canvas.addEventListener('pointerdown', onPointerDown);
@@ -1418,6 +1679,7 @@ export default function FishingCanvas() {
       window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      stopLocationMusic();
     };
   }, []);
 
@@ -1430,13 +1692,17 @@ export default function FishingCanvas() {
     <section className="absolute inset-0 overflow-hidden bg-slate-900">
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" />
 
-      {ui.phase === 'biting' ? (
+      {ui.phase === 'biting' || ui.bite ? (
         <div className="pointer-events-none absolute inset-x-0 top-[24%] z-10 flex justify-center">
           <div className="animate-bite rounded-2xl border border-amber-200/60 bg-amber-400/95 px-6 py-3 text-center shadow-2xl shadow-amber-500/40">
             <p className="text-2xl font-black tracking-wide text-amber-950 drop-shadow-sm">
-              Подсекай!
+              {ui.phase === 'biting' ? 'Подсекай!' : 'Клюнуло!'}
             </p>
-            <p className="text-xs font-semibold text-amber-900/80">клик по воде или пробел</p>
+            <p className="text-xs font-semibold text-amber-900/80">
+              {ui.phase === 'biting'
+                ? 'клик по воде или пробел'
+                : `${ui.bite} на крючке — вываживайте!`}
+            </p>
           </div>
         </div>
       ) : null}
@@ -1473,11 +1739,35 @@ export default function FishingCanvas() {
         </div>
       ) : null}
 
+      {ui.phase === 'spinning' ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-6 z-10 flex justify-center px-4">
+          <div className="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-950/60 px-5 py-4 text-white shadow-2xl backdrop-blur-md">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-white/55">
+              <span>Подмотка блесны</span>
+              <span className="tabular-nums text-sky-300">{ui.progress}%</span>
+            </div>
+            <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-[width] duration-75"
+                style={{ width: `${ui.progress}%` }}
+              />
+            </div>
+            <p className="mt-3 text-center text-[11px] text-white/55">
+              {ui.holding
+                ? 'Подматывайте — поклёвка может случиться в любой момент!'
+                : 'Удерживайте ЛКМ или пробел, чтобы подматывать блесну'}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       {(ui.phase === 'idle' || ui.phase === 'waiting') && !ui.toast ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-6 z-10 flex justify-center px-4">
           <div className="rounded-full border border-white/10 bg-slate-950/45 px-5 py-2 text-sm text-white/80 backdrop-blur-md">
             {ui.phase === 'idle'
-              ? 'Кликните по воде, чтобы забросить поплавок'
+              ? equippedBaitId === 'spinner'
+                ? 'Кликните по воде, чтобы забросить блесну'
+                : 'Кликните по воде, чтобы забросить поплавок'
               : 'Ждём поклёвку…'}
           </div>
         </div>

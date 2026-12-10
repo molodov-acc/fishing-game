@@ -1,5 +1,6 @@
 import bambooRod from '../assets/bambook-stick.png';
 import carbonRod from '../assets/carbon-stick.png';
+import floatBobber from '../assets/float.png';
 import karasIcon from '../assets/karas.webp';
 import karpIcon from '../assets/karp.webp';
 import lakeBackground from '../assets/lake.jpeg';
@@ -82,5 +83,17 @@ export const BAIT_IMAGES: Record<BaitId, string> = {
   spinner: '/assets/baits/spinner.png',
 };
 
-/** Картинка поплавка: квадратный PNG, якорь по центру. */
-export const BOBBER_IMAGE = '/assets/bobber/float.png';
+/**
+ * Картинка поплавка из `src/assets`: квадратный PNG с прозрачностью,
+ * поплавок нарисован по центру вертикально (антенна сверху, колечко снизу).
+ */
+export const BOBBER_IMAGE = floatBobber;
+
+/** Якорь поплавка в долях картинки: точка, которая «сидит» на воде. */
+export const BOBBER_ANCHOR = { x: 0.5, y: 0.62 };
+
+/** Высота отрисовки поплавка на канвасе, CSS-пиксели. */
+export const BOBBER_HEIGHT = 52;
+
+/** Смещение кончика антенны над ватерлинией — к нему стыкуется леска. */
+export const BOBBER_TOP_OFFSET = (BOBBER_ANCHOR.y - 0.1) * BOBBER_HEIGHT;

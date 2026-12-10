@@ -7,8 +7,21 @@ export type RodId = 'bamboo' | 'carbon' | 'pro';
 export type LineId = 'line2lb' | 'line4lb' | 'line6lb';
 export type BaitId = 'bread' | 'worm' | 'spinner';
 
-/** Состояния поплавка: покой, полёт заброса, ожидание, поклёвка, вываживание, трофей. */
-export type FloatState = 'idle' | 'casting' | 'waiting' | 'biting' | 'reeling' | 'caught';
+/**
+ * Состояния снасти: покой, полёт заброса, ожидание поплавка, подмотка блесны,
+ * поклёвка, вываживание, трофей.
+ */
+export type FloatState =
+  | 'idle'
+  | 'casting'
+  | 'waiting'
+  | 'spinning'
+  | 'biting'
+  | 'reeling'
+  | 'caught';
+
+/** Полигон запрета заброса в нормированных координатах фоновой картинки (0..1). */
+export type BlockedArea = Array<[number, number]>;
 
 export interface Fish {
   id: FishId;
@@ -51,6 +64,8 @@ export interface LocationVisual {
   shoreRatio?: number;
   /** Живые эффекты воды поверх фона */
   effects?: 'light' | 'none';
+  /** Зоны, куда нельзя забрасывать (лодка и т.п.), в координатах фона 0..1 */
+  blockedAreas?: BlockedArea[];
 }
 
 export interface Location {
@@ -61,6 +76,8 @@ export interface Location {
   fishPool: FishId[];
   palette: LocationPalette;
   visual: LocationVisual;
+  /** Необязательный путь к фоновой музыке (/assets/audio/music/...), иначе синтез */
+  music?: string;
 }
 
 export interface Rod {

@@ -69,6 +69,12 @@ export function ensureAudio(): AudioContext | null {
   return context;
 }
 
+/** Общий аудиовыход (контекст + мастер-гейн) для фоновой музыки. */
+export function audioOutput(): { ctx: AudioContext; master: GainNode } | null {
+  const ctx = ensureAudio();
+  return ctx && master ? { ctx, master } : null;
+}
+
 export function playSfx(name: SfxName) {
   if (!useGameStore.getState().soundEnabled) {
     return;
