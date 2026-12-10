@@ -1,4 +1,5 @@
 import locationsJson from './locations.json';
+import { LOCATION_IMAGES } from './assets';
 import type { FishId, Location, LocationId, LocationPalette } from '../types/game';
 
 /**
@@ -12,7 +13,8 @@ import type { FishId, Location, LocationId, LocationPalette } from '../types/gam
  *   "price": number,          // стоимость открытия (0 — бесплатно)
  *   "description": string,    // описание
  *   "fishPool": string[],     // id рыб (см. FISH_BY_ID), которые здесь водятся
- *   "background": string,     // путь к фоновой картинке (public/assets/...)
+ *   "background": string,     // необязательно: путь к фону (public/assets/...)
+ *                             // или картинка из src/assets через LOCATION_IMAGES
  *   "horizonRatio": number,   // 0..1 — доля высоты, где начинается вода
  *   "shoreRatio": number,     // 0..1 — доля высоты, где начинается берег
  *   "effects": "light" | "none", // живые эффекты воды поверх фона
@@ -37,7 +39,7 @@ interface RawLocation {
   price: number;
   description: string;
   fishPool: string[];
-  background: string;
+  background?: string;
   foreground?: string | null;
   horizonRatio?: number;
   shoreRatio?: number;
@@ -47,21 +49,26 @@ interface RawLocation {
 
 const rawLocations = locationsJson as RawLocation[];
 
-export const LOCATIONS: Location[] = rawLocations.map((item) => ({
-  id: item.id as LocationId,
-  name: item.name,
-  price: item.price,
-  description: item.description,
-  fishPool: item.fishPool as FishId[],
-  palette: item.palette,
-  visual: {
-    background: item.background,
-    foreground: item.foreground ?? undefined,
-    horizonRatio: item.horizonRatio,
-    shoreRatio: item.shoreRatio,
-    effects: item.effects,
-  },
-}));
+export const LOCATIONS: Location[] = rawLocations.map((item) => {
+  // Фон из `src/assets` (импортируется Vite) имеет приоритет над путём в JSON.
+  const background = LOCATION_IMAGES[item.id] ?? item.background;
+
+  return {
+    id: item.id as LocationId,
+    name: item.name,
+    price: item.price,
+    description: item.description,
+    fishPool: item.fishPool as FishId[],
+    palette: item.palette,
+    visual: {
+      background: background || undefined,
+      foreground: item.foreground ?? undefined,
+      horizonRatio: item.horizonRatio,
+      shoreRatio: item.shoreRatio,
+      effects: item.effects,
+    },
+  };
+});
 
 export const LOCATIONS_BY_ID: Record<LocationId, Location> = Object.fromEntries(
   LOCATIONS.map((location) => [location.id, location] as const),

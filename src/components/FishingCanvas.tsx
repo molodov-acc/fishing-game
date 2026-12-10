@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { drawImageCover, getImage, preloadImages } from '../assets/imageCache';
 import { playSfx } from '../audio/sfx';
-import { BOBBER_IMAGE, FISH_IMAGES, ROD_IMAGES } from '../data/assets';
+import { BOBBER_IMAGE, FISH_IMAGES, ROD_IMAGES, ROD_SPRITE_ANCHORS } from '../data/assets';
+import type { RodSpriteAnchors } from '../data/assets';
 import {
   BAITS_BY_ID,
   FISH_BY_ID,
@@ -813,59 +814,41 @@ function drawReeds(
 }
 
 /**
- * Рисует PNG удочки по изогнутой кривой: картинка режется на короткие сегменты,
- * каждый поворачивается по касательной. Так полотно гнётся вместе с удилищем.
+ * Рисует PNG удочки, совмещая кончик картинки с кончиком удилища в сцене,
+ * а рукоять — с точкой за нижним правым краем экрана. В отличие от нарезки
+ * горизонтальной текстуры, этот способ работает с диагональным артом:
+ * удилище масштабируется и поворачивается вслед за вываживанием.
  */
-function drawRodImage(
+function drawRodSprite(
   ctx: CanvasRenderingContext2D,
   image: HTMLImageElement,
   base: Vec,
-  ctrl: Vec,
   tip: Vec,
+  anchors: RodSpriteAnchors,
 ) {
   const imageWidth = image.naturalWidth || image.width;
   const imageHeight = image.naturalHeight || image.height;
   if (!imageWidth || !imageHeight) {
     return;
   }
-  const segments = 20;
-  let curveLength = 0;
-  let previous = quadraticPoint(base, ctrl, tip, 0);
-  for (let index = 1; index <= segments; index += 1) {
-    const point = quadraticPoint(base, ctrl, tip, index / segments);
-    curveLength += Math.hypot(point.x - previous.x, point.y - previous.y);
-    previous = point;
+  const tipX = anchors.tip.x * imageWidth;
+  const tipY = anchors.tip.y * imageHeight;
+  const buttX = anchors.butt.x * imageWidth;
+  const buttY = anchors.butt.y * imageHeight;
+  const imageLength = Math.hypot(buttX - tipX, buttY - tipY);
+  const sceneLength = Math.hypot(base.x - tip.x, base.y - tip.y);
+  if (imageLength < 0.01 || sceneLength < 0.01) {
+    return;
   }
-  const thickness = (imageHeight / imageWidth) * curveLength;
-  const sourceWidth = imageWidth / segments;
+  const scale = sceneLength / imageLength;
+  const angle =
+    Math.atan2(base.y - tip.y, base.x - tip.x) - Math.atan2(buttY - tipY, buttX - tipX);
 
   ctx.save();
-  for (let index = 0; index < segments; index += 1) {
-    const t0 = index / segments;
-    const t1 = (index + 1) / segments;
-    // Идём от рукояти к кончику, чтобы левый край картинки (кончик) оставался у tip.
-    const from = quadraticPoint(base, ctrl, tip, t1);
-    const to = quadraticPoint(base, ctrl, tip, t0);
-    const length = Math.hypot(to.x - from.x, to.y - from.y);
-    if (length < 0.01) {
-      continue;
-    }
-    ctx.save();
-    ctx.translate(from.x, from.y);
-    ctx.rotate(Math.atan2(to.y - from.y, to.x - from.x));
-    ctx.drawImage(
-      image,
-      (1 - t1) * imageWidth,
-      0,
-      sourceWidth,
-      imageHeight,
-      -0.5,
-      -thickness / 2,
-      length + 1.2,
-      thickness,
-    );
-    ctx.restore();
-  }
+  ctx.translate(tip.x, tip.y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.drawImage(image, -tipX, -tipY);
   ctx.restore();
 }
 
@@ -877,7 +860,7 @@ function drawRod(ctx: CanvasRenderingContext2D, scene: Scene) {
   const rodId = useGameStore.getState().equipment.rodId;
   const rodImage = getImage(ROD_IMAGES[rodId]);
   if (rodImage) {
-    drawRodImage(ctx, rodImage, base, ctrl, tip);
+    drawRodSprite(ctx, rodImage, base, tip, ROD_SPRITE_ANCHORS[rodId]);
     return;
   }
 

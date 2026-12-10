@@ -1,15 +1,63 @@
+import bambooRod from '../assets/bambook-stick.png';
+import carbonRod from '../assets/carbon-stick.png';
 import karasIcon from '../assets/karas.webp';
 import karpIcon from '../assets/karp.webp';
+import lakeBackground from '../assets/lake.jpeg';
+import leshIcon from '../assets/lesh.png';
 import okunIcon from '../assets/okun.png';
 import plotvaIcon from '../assets/plotva.webp';
+import proRod from '../assets/super-stick.png';
 import zhukaIcon from '../assets/zhuka.webp';
-import type { BaitId, FishId, RodId } from '../types/game';
+import type { BaitId, FishId, LocationId, RodId } from '../types/game';
 
-/** Картинки удочек: прозрачный PNG, кончик слева по центру, рукоять справа. */
+/**
+ * Картинки удочек: прозрачный PNG 1344×756, удилище нарисовано по диагонали
+ * от кончика в левой верхней части к рукояти в правом нижнем углу.
+ */
 export const ROD_IMAGES: Record<RodId, string> = {
-  bamboo: '/assets/rods/bamboo.png',
-  carbon: '/assets/rods/carbon.png',
-  pro: '/assets/rods/pro.png',
+  bamboo: bambooRod,
+  carbon: carbonRod,
+  pro: proRod,
+};
+
+export interface RodSpriteAnchor {
+  x: number;
+  y: number;
+}
+
+export interface RodSpriteAnchors {
+  /** Точка кончика удилища в долях от ширины/высоты картинки (0..1). */
+  tip: RodSpriteAnchor;
+  /** Точка на рукояти, уходящей за нижний край картинки. */
+  butt: RodSpriteAnchor;
+}
+
+/**
+ * Якоря для отрисовки PNG-удочек на канвасе: игра совмещает кончик картинки
+ * с кончиком удилища в сцене, а рукоять — с точкой за нижним правым краем экрана.
+ * Если заменить арт удочки, поправьте эти точки.
+ */
+export const ROD_SPRITE_ANCHORS: Record<RodId, RodSpriteAnchors> = {
+  bamboo: {
+    tip: { x: 0.502, y: 0.115 },
+    butt: { x: 0.905, y: 1 },
+  },
+  carbon: {
+    tip: { x: 0.502, y: 0.136 },
+    butt: { x: 0.885, y: 1 },
+  },
+  pro: {
+    tip: { x: 0.502, y: 0.132 },
+    butt: { x: 0.905, y: 1 },
+  },
+};
+
+/**
+ * Фоны локаций, которые лежат в `src/assets` и импортируются через Vite.
+ * Запись здесь имеет приоритет над полем `background` в `locations.json`.
+ */
+export const LOCATION_IMAGES: Partial<Record<LocationId, string>> = {
+  wildLake: lakeBackground,
 };
 
 /**
@@ -24,6 +72,7 @@ export const FISH_IMAGES: Partial<Record<FishId, string>> = {
   okun: okunIcon,
   shchuka: zhukaIcon,
   karp: karpIcon,
+  lesh: leshIcon,
 };
 
 /** Иконки наживок 64×64. */

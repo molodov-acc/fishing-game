@@ -1,8 +1,10 @@
 import { ArrowLeft, Coins, Lock } from 'lucide-react';
 import { playSfx } from '../audio/sfx';
+import { FISH_IMAGES } from '../data/assets';
 import { FISH_BY_ID } from '../data/gameData';
 import { LOCATIONS } from '../data/locations';
 import { useGameStore } from '../store/useGameStore';
+import SpriteIcon from './SpriteIcon';
 
 export default function LocationSelect({
   onBack,
@@ -67,12 +69,14 @@ export default function LocationSelect({
                   key={location.id}
                   className="relative aspect-[4/5] overflow-hidden rounded-3xl border border-white/10 bg-slate-900 shadow-2xl"
                 >
-                  <img
-                    src={location.visual.background}
-                    alt=""
-                    draggable={false}
-                    className="absolute inset-0 h-full w-full object-cover"
-                  />
+                  {location.visual.background ? (
+                    <img
+                      src={location.visual.background}
+                      alt=""
+                      draggable={false}
+                      className="absolute inset-0 h-full w-full object-cover"
+                    />
+                  ) : null}
                   <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/35 to-slate-950/10" />
 
                   {!unlocked ? (
@@ -96,7 +100,12 @@ export default function LocationSelect({
                             key={fishId}
                             className="inline-flex items-center gap-1 rounded-full bg-slate-950/55 px-2.5 py-1 text-[11px] font-medium text-white/85 backdrop-blur-sm"
                           >
-                            <span aria-hidden="true">{fish.emoji}</span>
+                            <SpriteIcon
+                              src={FISH_IMAGES[fishId]}
+                              alt=""
+                              fallback={fish.emoji}
+                              className="h-4 w-4 text-sm"
+                            />
                             {fish.name}
                           </span>
                         );

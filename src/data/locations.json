@@ -40,5 +40,25 @@
       "shore": "#5d8a4f",
       "shoreDark": "#2f5230"
     }
+  },
+  {
+    "id": "wildLake",
+    "name": "Глухое озеро",
+    "price": 900,
+    "description": "Затерянное в тайге озеро у старой лодки. Здесь клюёт вся рыба — от плотвы до трофейного карпа.",
+    "fishPool": ["karas", "plotva", "okun", "shchuka", "karp", "lesh"],
+    "horizonRatio": 0.405,
+    "shoreRatio": 0.97,
+    "effects": "light",
+    "palette": {
+      "skyTop": "#a7d3e8",
+      "skyBottom": "#eaf3ec",
+      "hillFar": "#7d9a7a",
+      "hillNear": "#4c6b4d",
+      "waterTop": "#9dbfbd",
+      "waterBottom": "#3f6f72",
+      "shore": "#6f8f52",
+      "shoreDark": "#3f5b39"
+    }
   }
 ]
